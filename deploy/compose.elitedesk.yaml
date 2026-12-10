@@ -47,7 +47,9 @@ services:
       # this token belongs to (minted with `claude setup-token`), for the
       # usernames listed. No usernames hides the button; no token makes a
       # photo fail with Claude's sign-in error.
-      CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
+      # personal.env names both BOOK_BOT_*: other apps load that file too,
+      # and a bare CLAUDE_CODE_OAUTH_TOKEN would sign in any Claude they run.
+      CLAUDE_CODE_OAUTH_TOKEN: ${BOOK_BOT_CLAUDE_CODE_OAUTH_TOKEN:-}
       SHELF_PHOTO_USERS: ${BOOK_BOT_SHELF_PHOTO_USERS:-}
     depends_on:
       - postgres
