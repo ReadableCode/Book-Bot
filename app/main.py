@@ -10,15 +10,19 @@ together; each user additionally has private per-work read states
 (status / rating / notes / read dates), independent of ownership.
 """
 
+import asyncio
+import base64
+import json
 import os
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, HTTPException, Request
+from fastapi.responses import StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from postgrest_auth import LoginRateLimiter
 from pydantic import BaseModel
 
-from . import accounts, bootstrap, config, metadata, security
+from . import accounts, bootstrap, config, metadata, security, shelf
 from .auth import AuthContext, decode_token, login, require_auth
 from .security import client_ip
 from .store import HOLDING_STATUSES, READ_STATUSES, StoreError, get_store, new_id, now_iso
@@ -237,7 +241,8 @@ def api_me(auth: AuthContext = Depends(require_auth)):
         if str(m["user_id"]) == str(auth.user_id):
             username = m["username"]
     out = [{**lib, "members": by_library.get(str(lib["id"]), [])} for lib in libraries]
-    return {"user_id": auth.user_id, "username": username, "libraries": out}
+    return {"user_id": auth.user_id, "username": username, "libraries": out,
+            "shelf_photo": _shelf_allowed(username)}
 
 
 @app.post("/api/libraries")
@@ -479,8 +484,14 @@ def api_search(q: str, auth: AuthContext = Depends(require_auth)):
             external = [meta]
     if not external:
         external = metadata.search_external(q)
+    _annotate_external(auth, external)
+    return {"local": local, "external": external}
 
-    # annotate external results with what's already on my shelves + read
+
+def _annotate_external(auth: AuthContext, external: list[dict]) -> None:
+    """Stamp catalog results with what's already on my shelves + read."""
+    store = get_store()
+    library_ids = _library_ids(auth)
     nkeys = [m["norm_key"] for m in external if m.get("norm_key")]
     olkeys = [m["ol_work_key"] for m in external if m.get("ol_work_key")]
     works = store.works_by_norm_keys(auth.token, nkeys, olkeys)
@@ -509,7 +520,88 @@ def api_search(q: str, auth: AuthContext = Depends(require_auth)):
         # the full state, so the sheet's reading editor starts from what's
         # saved instead of overwriting it with blanks
         m["read_state"] = _read_state_public(state)
-    return {"local": local, "external": external}
+
+
+# --------------------------------------------------------------------------
+# shelf photos: Claude reads the spines, the catalogs resolve each one
+# --------------------------------------------------------------------------
+
+SHELF_IMAGE_TYPES = {"image/jpeg", "image/png", "image/webp"}
+SHELF_MAX_BYTES = 12 * 1024 * 1024
+# parallel catalog lookups per photo (Google Books per-user rate limits)
+SHELF_LOOKUPS = 6
+
+
+def _shelf_allowed(username: str | None) -> bool:
+    return bool(username) and username in config.SHELF_PHOTO_USERS
+
+
+@app.post("/api/shelf")
+async def api_shelf(request: Request, auth: AuthContext = Depends(require_auth)):
+    """Body: the photo itself (JPEG/PNG/WebP). Response: NDJSON events in
+    the order they happen —
+      {"type": "spine", "i": n, "spine": {...}}    as Claude reads book n
+      {"type": "match", "i": n, "candidates": [...]}  when its lookup lands
+      {"type": "read_done", "count": n}
+      {"type": "error", "message": "..."}
+    Spines arrive in shelf order; matches arrive whenever their lookup
+    finishes, keyed by i."""
+    username = await asyncio.to_thread(accounts.username_for_id, auth.user_id)
+    if not _shelf_allowed(username):
+        raise HTTPException(403, "shelf photos aren't enabled for this account")
+    media_type = (request.headers.get("content-type") or "").split(";")[0].strip().lower()
+    if media_type not in SHELF_IMAGE_TYPES:
+        raise HTTPException(415, "send the photo as jpeg, png or webp")
+    body = await request.body()
+    if not body:
+        raise HTTPException(400, "no photo in the request")
+    if len(body) > SHELF_MAX_BYTES:
+        raise HTTPException(413, "that photo is too large")
+    image_b64 = base64.standard_b64encode(body).decode("ascii")
+    return StreamingResponse(_shelf_events(auth, image_b64, media_type), media_type="application/x-ndjson",
+                             headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"})
+
+
+async def _shelf_events(auth: AuthContext, image_b64: str, media_type: str):
+    """The NDJSON event stream behind /api/shelf."""
+    queue: asyncio.Queue = asyncio.Queue()
+    lookups = asyncio.Semaphore(SHELF_LOOKUPS)
+
+    def resolve(spine: dict) -> list[dict]:
+        candidates = metadata.search_spine(spine["title"], spine["author"])
+        _annotate_external(auth, candidates)
+        return candidates
+
+    async def lookup(i: int, spine: dict) -> None:
+        candidates = []
+        if spine["title"]:
+            async with lookups:
+                try:
+                    candidates = await asyncio.to_thread(resolve, spine)
+                except Exception:  # noqa: BLE001 - one failed lookup leaves a row to fix by hand
+                    candidates = []
+        await queue.put({"type": "match", "i": i, "candidates": candidates})
+
+    async def read() -> None:
+        pending = []
+        try:
+            async for spine in shelf.read_spines(image_b64, media_type):
+                i = len(pending)
+                await queue.put({"type": "spine", "i": i, "spine": spine})
+                pending.append(asyncio.create_task(lookup(i, spine)))
+            await queue.put({"type": "read_done", "count": len(pending)})
+        except Exception as exc:  # noqa: BLE001 - reported to the page, which keeps any rows it has
+            await queue.put({"type": "error", "message": f"couldn't read the photo: {exc}"})
+        finally:
+            await asyncio.gather(*pending, return_exceptions=True)
+            await queue.put(None)
+
+    task = asyncio.create_task(read())
+    try:
+        while (event := await queue.get()) is not None:
+            yield json.dumps(event) + "\n"
+    finally:
+        task.cancel()
 
 
 # --------------------------------------------------------------------------

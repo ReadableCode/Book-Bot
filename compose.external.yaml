@@ -29,6 +29,9 @@ services:
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set POSTGRES_PASSWORD in .env}
       GOOGLE_SERVICE_ACCOUNT: ${GOOGLE_SERVICE_ACCOUNT:-}
       SIGNUP_ENABLED: ${SIGNUP_ENABLED:-true}
+      # shelf photos (optional): see README "Shelf photos"
+      CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
+      SHELF_PHOTO_USERS: ${SHELF_PHOTO_USERS:-}
     ports:
       - "${BOOK_BOT_PORT:-8010}:8010"
     restart: unless-stopped

@@ -69,11 +69,16 @@
             <button id="bulk-start" class="btn secondary wide">bulk add a stack</button>
             <p class="hint bulk-hint">bulk add: scan, tap the binding, next book. one tap each,
               straight into the library — and it stops you when a book doesn't go in.</p>
+            <button id="shelf-photo-start" class="btn secondary wide hidden">photograph a shelf</button>
+            <input id="shelf-photo-input" type="file" accept="image/*" hidden>
+            <p id="shelf-photo-hint" class="hint bulk-hint hidden">shelf photo: one shelf at a time, close
+              enough to read the spines. you check the list, pick each binding, then add them all.</p>
           </div>
           <button id="scan-stop" class="btn secondary wide hidden">stop camera</button>
           <div id="scan-status" class="scan-status"></div>
           <div id="bulk-card" class="bulk-card hidden"></div>
         </div>
+        <div id="shelf-review" class="shelf-review hidden"></div>
         <div id="bulk-session" class="bulk-session hidden">
           <div class="bulk-session-head">
             <span id="bulk-count"></span>
@@ -176,6 +181,7 @@
   <script src="vendor/zxing.min.js" defer></script>
   <script src="scanner.js" defer></script>
   <script src="app.js" defer></script>
+  <script src="shelfphoto.js" defer></script>
   <script src="vendor/gsap.min.js" defer></script>
   <script src="vendor/Flip.min.js" defer></script>
   <script src="shelf.js" defer></script>

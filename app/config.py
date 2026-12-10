@@ -50,3 +50,17 @@ except ValueError:
     GOOGLE_SERVICE_ACCOUNT_INFO = None
 
 HTTP_TIMEOUT = 10
+
+# Shelf photos: Claude reads the spines through the Claude Code CLI that
+# ships in the claude-agent-sdk wheel, signed in with the host's Claude
+# subscription (CLAUDE_CODE_OAUTH_TOKEN from `claude setup-token`, or a
+# machine where `claude` is already signed in). Without either, a photo
+# fails with Claude's sign-in error; nothing else depends on it.
+SHELF_MODEL = os.environ.get("SHELF_MODEL", "claude-opus-5-5")
+SHELF_EFFORT = os.environ.get("SHELF_EFFORT", "low")
+# Each photo spends the host's Claude subscription and signup is open, so
+# shelf photos are for the usernames listed here only (comma separated).
+# Unset means nobody. BOOK_BOT_SHELF_PHOTO_USERS is its name in
+# personal.env (the repo's .env symlink), which several apps share.
+_shelf_users = os.environ.get("SHELF_PHOTO_USERS") or os.environ.get("BOOK_BOT_SHELF_PHOTO_USERS", "")
+SHELF_PHOTO_USERS = {name.strip() for name in _shelf_users.split(",") if name.strip()}

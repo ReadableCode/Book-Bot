@@ -12,6 +12,7 @@ dependencies = [
     "python-dotenv>=1.0.1",
     "psycopg2-binary>=2.9.10",
     "google-auth>=2.55.2",
+    "claude-agent-sdk>=0.2.191",
 ]
 
 [tool.uv.sources]

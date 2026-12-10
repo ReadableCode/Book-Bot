@@ -87,6 +87,45 @@ at its place in the stack: *not added, between "The Giver" and "Hatchet"*.
 Tap an added row to fix its format, add a copy or remove it. The list is
 kept on the device until cleared.
 
+## Shelf photos
+
+For the shelves you already own: **photograph a shelf** on the scan tab,
+one shelf at a time and close enough to read the spines. Claude reads every
+spine left to right, and the list fills in book by book while it reads:
+each row is matched against Google Books and Open Library, with its cover,
+in the same order as the books on the shelf, so you can run your eye along
+the shelf and down the list together. Pick hardcover or paperback per row
+(or once for all), untick anything wrong, fix a bad match with "not
+right?", then add them all to the library or the wishlist in one tap.
+A book the library already has in the binding you picked starts unticked,
+so photographing a shelf where only a few books are new adds just those;
+the same book in the other binding (the paperback beside the hardback you
+already had) stays ticked as a new copy. Flipping a row's binding updates
+this, and adding a book that turns out to be there already is reported as
+"already there" rather than added twice.
+
+A spine identifies the book, not the printing, so these copies go in
+without an ISBN, as that work in the binding you picked. A barcode scan of
+the same copy later still says "you have this book: hardcover".
+
+Claude runs through the Claude Code CLI bundled in the `claude-agent-sdk`
+package, signed in with a Claude subscription, so there is no API account
+or per-token bill. That is enforced, not assumed: the app refuses to call
+Claude while `ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN` or another
+API-billing variable is set (`API_BILLING_ENV` in `app/shelf.py`), and
+aborts if the CLI reports an API key as its credential. Setup:
+
+1. Run `claude setup-token` once on any machine with a browser and copy
+   the token it prints (it is valid for a year).
+2. Set `CLAUDE_CODE_OAUTH_TOKEN` to it and `SHELF_PHOTO_USERS` to the
+   usernames who may use the feature. Each photo spends the subscription's
+   usage, and signup is open by default, so the button only appears for
+   those users.
+
+Optional: `SHELF_MODEL` (default `claude-opus-5-5`) and `SHELF_EFFORT`
+(default `low`). A ten-book test shelf reads in about 5 seconds with every
+row matched by 6.
+
 ## Stack
 
 - **backend**: FastAPI (Python, run with `uv`). Metadata from Google

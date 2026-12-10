@@ -105,6 +105,7 @@ async function loadMe() {
   if (!ids.includes(activeLibraryId)) activeLibraryId = ids[0] || "";
   localStorage.setItem("bookbot_library", activeLibraryId);
   renderLibraryButton();
+  if (typeof shelfPhotoSync === "function") shelfPhotoSync();
   return me;
 }
 

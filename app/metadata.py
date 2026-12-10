@@ -527,3 +527,48 @@ def search_external(query: str, limit: int = 12) -> list[dict]:
         seen.add(key)
         results.append(meta)
     return results[:limit]
+
+
+def _title_words(title: str) -> str:
+    t = (title or "").lower().split(":")[0]
+    return " ".join(w for w in re.sub(r"[^a-z0-9 ]", " ", t).split() if w not in _ARTICLES)
+
+
+def search_spine(title: str, author: str | None, limit: int = 5) -> list[dict]:
+    """Catalog candidates for a title/author read off a spine, best first,
+    one per work (alternates are other books, not other printings).
+
+    Google Books' intitle:/inauthor: operators find the book far more
+    reliably than a free-text query; the free-text search (with its Open
+    Library fallback) catches spines whose title Claude read loosely."""
+    q = f'intitle:"{title}"' + (f' inauthor:"{author}"' if author else "")
+    items = _google_get({"q": q, "maxResults": 20, "printType": "books"})
+    results = [_google_volume_to_meta(item) for item in items]
+    if not results:
+        results = search_external(f"{title} {author or ''}".strip(), 20)
+    wanted = _title_words(title)
+    wanted_author = (author or "").lower().split()[-1:]
+
+    def score(meta: dict) -> tuple:
+        got = _title_words(meta.get("title") or "")
+        authors = " ".join(meta.get("authors") or []).lower()
+        return (
+            got == wanted,
+            bool(wanted_author) and wanted_author[0] in authors,
+            not meta.get("subtitle") or wanted in got,
+            bool(meta.get("isbn13")),
+            bool(meta.get("cover_url")),
+            (meta.get("language") or "en") == "en",
+        )
+
+    ranked = sorted((m for m in results if m.get("title")), key=score, reverse=True)
+    out, seen = [], set()
+    for meta in ranked:
+        key = meta.get("ol_work_key") or meta.get("norm_key")
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(meta)
+        if len(out) == limit:
+            break
+    return out

@@ -106,3 +106,14 @@ def remove_user(username: str) -> None:
     changed = _execute(f"DELETE FROM {USERS} WHERE username = %s", (username,))
     if not changed:
         raise ValueError(f"no user named {username!r}")
+
+
+def username_for_id(user_id: str) -> str | None:
+    conn = _connect()
+    try:
+        with conn, conn.cursor() as cur:
+            cur.execute(f"SELECT username FROM {USERS} WHERE id = %s", (user_id,))
+            row = cur.fetchone()
+            return row[0] if row else None
+    finally:
+        conn.close()

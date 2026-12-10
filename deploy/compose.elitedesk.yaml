@@ -43,6 +43,12 @@ services:
       POSTGRES_DB: apps
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      # Shelf photos: Claude reads the spines on the Claude subscription
+      # this token belongs to (minted with `claude setup-token`), for the
+      # usernames listed. No usernames hides the button; no token makes a
+      # photo fail with Claude's sign-in error.
+      CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
+      SHELF_PHOTO_USERS: ${BOOK_BOT_SHELF_PHOTO_USERS:-}
     depends_on:
       - postgres
       - postgrest

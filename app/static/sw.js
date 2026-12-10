@@ -3,9 +3,9 @@
    never cached. Book covers (open library / google books) get their own
    cache-first store so the shelves view stays instant and works offline. */
 
-const CACHE = "book-bot-v14";
+const CACHE = "book-bot-v15";
 const STATIC = [
-  "/", "/style.css", "/app.js", "/scanner.js", "/shelf.js", "/shelf3d.js",
+  "/", "/style.css", "/app.js", "/shelfphoto.js", "/scanner.js", "/shelf.js", "/shelf3d.js",
   "/vendor/zxing.min.js", "/vendor/gsap.min.js", "/vendor/Flip.min.js",
   "/vendor/three.module.min.js", "/vendor/three.core.min.js",
   "/manifest.webmanifest",

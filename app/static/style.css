@@ -234,6 +234,45 @@ button.bulk-row { cursor: pointer; }
 .bulk-row.miss { border-color: rgba(179, 69, 77, .6); }
 .bulk-row.miss .n, .bulk-row.miss .t { color: var(--dot-red); }
 
+/* shelf photo review: the shelf's books in order, one binding per row */
+.shelf-review { margin-top: .9rem; }
+.shelf-head {
+  display: flex; justify-content: space-between; align-items: baseline;
+  color: var(--ink-2); font-size: .85rem; margin-bottom: .55rem;
+}
+.shelf-controls { display: flex; flex-direction: column; gap: .45rem; margin-bottom: .6rem; }
+.shelf-control { display: flex; align-items: center; gap: .6rem; color: var(--muted); font-size: .75rem; }
+.shelf-control > span { flex: none; width: 6.5rem; }
+.shelf-control .seg { flex: 1 1 auto; }
+.shelf-row-controls .seg { flex: 1 1 12rem; }
+.seg-btn:disabled { opacity: .4; }
+.shelf-list { list-style: none; display: flex; flex-direction: column; gap: .35rem; }
+.shelf-row {
+  display: flex; align-items: flex-start; gap: .55rem;
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius);
+  padding: .5rem .6rem; font-size: .8rem;
+}
+.shelf-row.off { opacity: .55; }
+.shelf-row.added { border-color: rgba(220, 180, 92, .4); }
+.shelf-row .cover, .shelf-row .cover-fallback { width: 38px; height: 56px; flex: none; }
+.shelf-check { display: flex; flex-direction: column; align-items: center; gap: .3rem; flex: none; }
+.shelf-check .n { color: var(--muted); font-size: .72rem; }
+.shelf-check input { width: 1.15rem; height: 1.15rem; accent-color: var(--green); }
+.shelf-main { flex: 1; min-width: 0; }
+.shelf-main .t b { display: block; color: var(--ink); font-weight: 600; }
+.shelf-main small { display: block; color: var(--muted); font-size: .7rem; margin-top: .1rem; }
+.shelf-main small.owned { color: var(--amber-bright); }
+.shelf-main small.guess { color: var(--amber-bright); font-style: italic; }
+.shelf-main .miss { color: var(--dot-red); }
+.shelf-row-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; margin-top: .4rem; }
+.shelf-fix { margin-top: .4rem; display: flex; flex-direction: column; gap: .4rem; }
+.shelf-fix select { width: 100%; font-size: .74rem; padding: .35rem; }
+.shelf-research { display: flex; gap: .4rem; }
+.shelf-fix-toggle { font-size: .72rem; flex: none; }
+.shelf-research input { flex: 1; min-width: 0; font-size: .78rem; padding: .4rem .5rem; }
+.shelf-research .btn { padding: .4rem .7rem; font-size: .75rem; }
+.shelf-add { position: sticky; bottom: .6rem; margin-top: .7rem; box-shadow: 0 6px 18px rgba(0, 0, 0, .45); }
+
 .row-form { display: flex; gap: .55rem; }
 .row-form input { flex: 1; }
 

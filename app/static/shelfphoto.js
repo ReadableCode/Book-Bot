@@ -1,0 +1,417 @@
+/* Shelf photo: photograph one shelf, Claude reads the spines (server side,
+   /api/shelf), and the list comes back in shelf order for a check before
+   anything is added. Each row carries its own binding radios; "binding for
+   all" sets every row at once so only the exceptions need a tap.
+
+   Books go in as work-level editions (new_edition): a spine shows which
+   book it is, not which printing, so the catalog's isbn for some other
+   printing is never stamped onto the copy on the shelf. A later barcode
+   scan of that copy still finds it as "you have this book: hardcover". */
+
+const SHELF_BINDINGS = ["paperback", "hardcover"];
+const SHELF_MAX_EDGE = 2576; // the model's full-resolution long edge
+const SHELF_KEY = "bookbot_shelf_review";
+
+let shelfState = null; // {status, binding, reading, error, rows: [...]}
+try { shelfState = JSON.parse(localStorage.getItem(SHELF_KEY) || "null"); } catch { shelfState = null; }
+if (shelfState) shelfState.reading = false; // a reload ended any stream in flight
+
+function shelfPhotoSync() {
+  const on = Boolean(me && me.shelf_photo);
+  $("#shelf-photo-start").classList.toggle("hidden", !on);
+  $("#shelf-photo-hint").classList.toggle("hidden", !on);
+  renderShelfReview();
+}
+
+function shelfSave() {
+  try {
+    if (shelfState) localStorage.setItem(SHELF_KEY, JSON.stringify(shelfState));
+    else localStorage.removeItem(SHELF_KEY);
+  } catch { /* storage full or blocked: the review still works this session */ }
+}
+
+$("#shelf-photo-start").addEventListener("click", () => {
+  if (shelfState && shelfState.reading) return;
+  $("#shelf-photo-input").value = "";
+  $("#shelf-photo-input").click();
+});
+
+$("#shelf-photo-input").addEventListener("change", async (ev) => {
+  const file = ev.target.files && ev.target.files[0];
+  if (!file) return;
+  let blob;
+  try {
+    blob = await shelfShrink(file);
+  } catch {
+    toast("couldn't open that photo", "err");
+    return;
+  }
+  shelfRead(blob);
+});
+
+/* Phone photos are 12+ megapixels; the model reads at most 2576px on the
+   long edge, so shrinking here costs no accuracy and saves the upload. */
+async function shelfShrink(file) {
+  const bitmap = await createImageBitmap(file);
+  const scale = Math.min(1, SHELF_MAX_EDGE / Math.max(bitmap.width, bitmap.height));
+  const w = Math.round(bitmap.width * scale);
+  const h = Math.round(bitmap.height * scale);
+  const canvas = document.createElement("canvas");
+  canvas.width = w;
+  canvas.height = h;
+  canvas.getContext("2d").drawImage(bitmap, 0, 0, w, h);
+  bitmap.close();
+  return new Promise((resolve, reject) =>
+    canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("encode failed"))), "image/jpeg", 0.88));
+}
+
+async function shelfRead(blob) {
+  const keep = shelfState || {};
+  shelfState = {
+    status: keep.status || "library",
+    binding: keep.binding || "paperback",
+    reading: true,
+    error: "",
+    rows: [],
+  };
+  renderShelfReview();
+  $("#shelf-review").scrollIntoView({ behavior: "smooth", block: "start" });
+  let resp;
+  try {
+    resp = await fetch("/api/shelf", {
+      method: "POST",
+      headers: { "Content-Type": "image/jpeg", Authorization: `Bearer ${token}` },
+      body: blob,
+    });
+  } catch (err) {
+    shelfFail(`couldn't send the photo: ${err.message}`);
+    return;
+  }
+  if (resp.status === 401) { showLogin("session expired — log in again"); return; }
+  if (!resp.ok) {
+    const data = await resp.json().catch(() => ({}));
+    shelfFail(data.detail || `error ${resp.status}`);
+    return;
+  }
+  const reader = resp.body.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      let nl;
+      while ((nl = buffer.indexOf("\n")) >= 0) {
+        const line = buffer.slice(0, nl).trim();
+        buffer = buffer.slice(nl + 1);
+        if (line) shelfEvent(JSON.parse(line));
+      }
+    }
+  } catch (err) {
+    shelfFail(`the connection dropped: ${err.message}`);
+    return;
+  }
+  shelfState.reading = false;
+  shelfSave();
+  renderShelfReview();
+}
+
+function shelfFail(message) {
+  shelfState.reading = false;
+  shelfState.error = message;
+  shelfSave();
+  renderShelfReview();
+}
+
+function shelfEvent(ev) {
+  if (ev.type === "spine") {
+    shelfState.rows[ev.i] = {
+      spine: ev.spine, candidates: null, pick: 0, include: false,
+      binding: shelfState.binding, added: false, failed: "", touched: false,
+    };
+  } else if (ev.type === "match") {
+    const row = shelfState.rows[ev.i];
+    if (!row) return;
+    row.candidates = ev.candidates;
+    row.pick = 0;
+    row.include = shelfAutoInclude(row);
+  } else if (ev.type === "error") {
+    shelfState.error = ev.message;
+  }
+  shelfSave();
+  renderShelfReview();
+}
+
+function shelfPicked(row) {
+  return row.candidates && row.candidates[row.pick];
+}
+
+/* What the target library already holds of this row's book. A shelf you
+   photograph again, or one where only a few books are new, must not add
+   the rest twice: the same book in the same binding is a duplicate, the
+   same book in the other binding is a new copy (the paperback next to the
+   hardback you already had). A holding with no recorded binding counts as
+   a match, since it may well be this copy, and a mass market counts as a
+   paperback (a spine can't tell them apart). */
+const shelfBindingOf = (fmt) => (fmt === "mass market" ? "paperback" : fmt);
+
+function shelfOwned(row) {
+  const meta = shelfPicked(row);
+  const library = targetLibraryId();
+  const here = ((meta && meta.owned_editions) || []).filter((e) => !library || e.library_id === library);
+  const shelved = here.filter((e) => e.status === "library");
+  const sameBinding = shelved.filter((e) => !e.format || shelfBindingOf(e.format) === row.binding);
+  return { here, shelved, sameBinding };
+}
+
+/* Ticked by default only when adding it changes something: no match →
+   off; already shelved in this binding → off; for the wishlist, anything
+   you already hold or wish for → off. Rows the person ticked or unticked
+   by hand keep their choice. */
+function shelfAutoInclude(row) {
+  if (!shelfPicked(row)) return false;
+  const { here, sameBinding } = shelfOwned(row);
+  if (shelfState.status === "wishlist") return !here.length;
+  return !sameBinding.length;
+}
+
+function shelfRefreshIncludes() {
+  shelfState.rows.forEach((r) => {
+    if (r && !r.added && !r.touched) r.include = shelfAutoInclude(r);
+  });
+}
+
+function shelfOwnedNote(row) {
+  const { here, shelved, sameBinding } = shelfOwned(row);
+  const formats = (list) => [...new Set(list.map((e) => e.format || "binding unknown"))].join(", ");
+  if (sameBinding.length) return `already on the shelves: ${formats(shelved)}`;
+  if (shelved.length) return `you have the ${formats(shelved)} — this adds the ${row.binding}`;
+  const wished = here.filter((e) => e.status === "wishlist");
+  if (wished.length) {
+    return shelfState.status === "library" ? "on the wishlist — adding moves it to the library" : "already on the wishlist";
+  }
+  return "";
+}
+
+function renderShelfReview() {
+  const box = $("#shelf-review");
+  if (!shelfState || !(me && me.shelf_photo)) {
+    box.classList.add("hidden");
+    box.innerHTML = "";
+    return;
+  }
+  box.classList.remove("hidden");
+  const rows = shelfState.rows.filter(Boolean);
+  const pending = rows.filter((r) => r.candidates === null).length;
+  const toAdd = rows.filter((r) => r.include && !r.added && shelfPicked(r)).length;
+  const added = rows.filter((r) => r.added).length;
+  let status;
+  if (shelfState.reading && !rows.length) status = "reading the spines…";
+  else if (shelfState.reading) status = `reading the spines… ${rows.length} so far`;
+  else status = `${rows.length} book${rows.length === 1 ? "" : "s"} on this shelf`
+    + (added ? ` · ${added} added` : "");
+  if (!shelfState.reading && pending) status += ` · matching ${pending}…`;
+
+  box.innerHTML = `
+    <div class="shelf-head">
+      <span class="shelf-status">${esc(status)}</span>
+      <button type="button" class="link-btn" id="shelf-discard">discard</button>
+    </div>
+    ${shelfState.error ? `<div class="own-banner warn">${esc(shelfState.error)}</div>` : ""}
+    <div class="shelf-controls">
+      <div class="shelf-control">
+        <span>binding for all</span>
+        <div class="seg">${SHELF_BINDINGS.map((b) => `
+          <button type="button" data-all-binding="${b}" class="seg-btn ${shelfState.binding === b ? "active" : ""}">${b}</button>`).join("")}
+        </div>
+      </div>
+      <div class="shelf-control">
+        <span>add to</span>
+        <div class="seg">${["library", "wishlist"].map((s) => `
+          <button type="button" data-status="${s}" class="seg-btn ${shelfState.status === s ? "active" : ""}">${s}</button>`).join("")}
+        </div>
+      </div>
+    </div>
+    <ol class="shelf-list">${shelfState.rows.map((row, i) => (row ? shelfRowHtml(row, i) : "")).join("")}</ol>
+    <button type="button" class="btn primary wide shelf-add" id="shelf-add" ${toAdd && !shelfState.adding ? "" : "disabled"}>
+      ${shelfState.adding ? "adding…" : `add ${toAdd} book${toAdd === 1 ? "" : "s"} to the ${shelfState.status}`}
+    </button>`;
+}
+
+function shelfRowHtml(row, i) {
+  const meta = shelfPicked(row);
+  const read = [row.spine.title || "unreadable", row.spine.author].filter(Boolean).join(" · ");
+  const lowConf = row.spine.confidence === "low";
+  let body;
+  if (row.candidates === null) {
+    body = `<div class="t"><b>${esc(row.spine.title || "unreadable spine")}</b>
+      <small>${esc(row.spine.author || "")}</small><small class="muted">finding it in the catalog…</small></div>`;
+  } else if (!meta) {
+    body = `<div class="t"><b class="miss">no match</b>
+      <small>read as “${esc(read)}”${row.spine.spine ? ` — ${esc(row.spine.spine)}` : ""}</small></div>`;
+  } else {
+    const owned = shelfOwnedNote(row);
+    body = `<div class="t"><b>${esc(meta.title)}</b>
+      <small>${esc(authorsOf(meta))}${meta.published_date ? ` · ${esc(String(meta.published_date).slice(0, 4))}` : ""}</small>
+      ${owned ? `<small class="owned">${esc(owned)}</small>` : ""}
+      ${lowConf ? `<small class="guess">a guess — spine read as “${esc(read)}”</small>` : ""}</div>`;
+  }
+  const alternates = row.candidates && row.candidates.length > 1
+    ? `<select data-pick="${i}" aria-label="other matches">${row.candidates.map((c, k) => `
+        <option value="${k}" ${k === row.pick ? "selected" : ""}>${esc(c.title)}${c.authors && c.authors.length ? ` — ${esc(c.authors[0])}` : ""}</option>`).join("")}
+      </select>`
+    : "";
+  const controls = row.added
+    ? `<span class="chip ok">${row.existed ? "✓ was already there" : `✓ added ${esc(row.binding)}`}</span>`
+    : `<div class="seg">${SHELF_BINDINGS.map((b) => `
+        <button type="button" data-binding="${i}:${b}" class="seg-btn ${row.binding === b ? "active" : ""}" ${meta ? "" : "disabled"}>${b}</button>`).join("")}
+      </div>`;
+  const canFix = row.candidates !== null && !row.added;
+  // an unmatched row opens straight to the fix-it form
+  const fixOpen = canFix && (row.fixing || !meta);
+  const fix = fixOpen
+    ? `<div class="shelf-fix">
+        ${alternates}
+        <form class="shelf-research" data-research="${i}">
+          <input placeholder="type the title" value="${esc(row.spine.title || "")}" autocapitalize="none">
+          <button class="btn secondary" type="submit">find</button>
+        </form>
+      </div>`
+    : "";
+  const fixToggle = canFix && meta
+    ? `<button type="button" class="link-btn shelf-fix-toggle" data-fix="${i}">${row.fixing ? "done" : "not right?"}</button>`
+    : "";
+  return `
+    <li class="shelf-row ${row.added ? "added" : ""} ${row.include || row.added ? "" : "off"}">
+      <label class="shelf-check"><span class="n">${i + 1}</span>
+        <input type="checkbox" data-include="${i}" ${row.include || row.added ? "checked" : ""} ${meta && !row.added ? "" : "disabled"}>
+      </label>
+      ${meta ? coverImg(meta.cover_url) : `<div class="cover-fallback">▤</div>`}
+      <div class="shelf-main">
+        ${body}
+        ${row.failed ? `<small class="miss">${esc(row.failed)}</small>` : ""}
+        <div class="shelf-row-controls">${controls}${fixToggle}</div>
+        ${fix}
+      </div>
+    </li>`;
+}
+
+$("#shelf-review").addEventListener("click", (ev) => {
+  const el = ev.target.closest("button");
+  if (!el || !shelfState) return;
+  if (el.id === "shelf-discard") {
+    if (shelfState.reading) return;
+    shelfState = null;
+    shelfSave();
+    renderShelfReview();
+    return;
+  }
+  if (el.id === "shelf-add") { shelfAddAll(); return; }
+  if (el.dataset.allBinding) {
+    shelfState.binding = el.dataset.allBinding;
+    shelfState.rows.forEach((r) => { if (r && !r.added) r.binding = shelfState.binding; });
+    shelfRefreshIncludes();
+  } else if (el.dataset.status) {
+    shelfState.status = el.dataset.status;
+    shelfRefreshIncludes();
+  } else if (el.dataset.fix !== undefined) {
+    const row = shelfState.rows[el.dataset.fix];
+    row.fixing = !row.fixing;
+  } else if (el.dataset.binding) {
+    const [i, b] = el.dataset.binding.split(":");
+    const row = shelfState.rows[i];
+    row.binding = b;
+    if (!row.touched) row.include = shelfAutoInclude(row);
+  } else {
+    return;
+  }
+  shelfSave();
+  renderShelfReview();
+});
+
+$("#shelf-review").addEventListener("change", (ev) => {
+  const el = ev.target;
+  if (!shelfState) return;
+  if (el.dataset.include !== undefined) {
+    const row = shelfState.rows[el.dataset.include];
+    row.include = el.checked;
+    row.touched = true;
+  } else if (el.dataset.pick !== undefined) {
+    const row = shelfState.rows[el.dataset.pick];
+    row.pick = Number(el.value);
+    row.touched = false;
+    row.include = shelfAutoInclude(row);
+  } else {
+    return;
+  }
+  shelfSave();
+  renderShelfReview();
+});
+
+$("#shelf-review").addEventListener("submit", async (ev) => {
+  const form = ev.target.closest("[data-research]");
+  if (!form) return;
+  ev.preventDefault();
+  const q = form.querySelector("input").value.trim();
+  if (!q) return;
+  const row = shelfState.rows[form.dataset.research];
+  form.querySelector("button").disabled = true;
+  try {
+    const data = await api(`/api/search?q=${encodeURIComponent(q)}`);
+    if (!data.external.length) { toast("nothing found for that", "err"); return; }
+    row.candidates = data.external.slice(0, 6);
+    row.pick = 0;
+    row.touched = false;
+    row.include = shelfAutoInclude(row);
+    row.failed = "";
+    row.fixing = false;
+  } catch (err) {
+    toast(err.message, "err");
+    return;
+  } finally {
+    form.querySelector("button").disabled = false;
+  }
+  shelfSave();
+  renderShelfReview();
+});
+
+async function shelfAddAll() {
+  const queue = shelfState.rows.filter((r) => r && r.include && !r.added && shelfPicked(r));
+  if (!queue.length) return;
+  shelfState.adding = true;
+  renderShelfReview();
+  let ok = 0;
+  let had = 0;
+  for (const row of queue) {
+    const { owned_exact, owned_editions, read_status, read_state, ...meta } = shelfPicked(row);
+    try {
+      const res = await api("/api/books", {
+        method: "POST",
+        body: JSON.stringify({
+          status: shelfState.status, metadata: meta, format: row.binding,
+          new_edition: true, library_id: targetLibraryId(),
+        }),
+      });
+      row.added = true;
+      row.existed = res.existed;
+      row.failed = "";
+      if (res.existed) had += 1;
+      else ok += 1;
+    } catch (err) {
+      row.failed = `not added: ${err.message}`;
+    }
+    shelfSave();
+    renderShelfReview();
+  }
+  shelfState.adding = false;
+  shelfSave();
+  renderShelfReview();
+  refreshStats();
+  invalidateBooks();
+  const failed = queue.length - ok - had;
+  const parts = [`added ${ok} book${ok === 1 ? "" : "s"}`];
+  if (had) parts.push(`${had} already there`);
+  if (failed) parts.push(`${failed} failed, see the list`);
+  toast(parts.join(" · "), failed ? "err" : "ok");
+}
