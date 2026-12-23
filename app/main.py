@@ -17,12 +17,12 @@ import os
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from postgrest_auth import LoginRateLimiter
 from pydantic import BaseModel
 
-from . import accounts, bootstrap, config, metadata, security, shelf
+from . import accounts, bootstrap, config, covers, metadata, security, shelf
 from .auth import AuthContext, decode_token, login, require_auth
 from .security import client_ip
 from .store import HOLDING_STATUSES, READ_STATUSES, StoreError, get_store, new_id, now_iso
@@ -51,7 +51,8 @@ async def security_headers(request, call_next):
     """Edge hardening that used to come with the Authelia/SWAG include.
     TLS/HSTS stay at the proxy; these are the app's own responsibility.
     CSP: everything is served from here (vendored JS, local CSS), covers
-    load from the book catalogs' CDNs, and the PWA needs workers."""
+    load from the book catalogs' CDNs, and the PWA needs workers. The
+    service worker fetches covers itself, which counts as connecting."""
     response = await call_next(request)
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "DENY")
@@ -60,7 +61,7 @@ async def security_headers(request, call_next):
         "Content-Security-Policy",
         "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
         "img-src 'self' https: data: blob:; media-src 'self' blob:; "
-        "connect-src 'self'; worker-src 'self' blob:; "
+        f"connect-src 'self' {covers.CSP_SOURCES}; worker-src 'self' blob:; "
         "frame-ancestors 'none'; base-uri 'self'; form-action 'self'",
     )
     return response
@@ -728,6 +729,16 @@ def _get_owned_book(auth: AuthContext, book_id: str) -> dict:
     if not book or book["library_id"] not in _library_ids(auth):
         raise HTTPException(404, "book not found")
     return book
+
+
+@app.get("/api/cover")
+def api_cover(src: str, auth: AuthContext = Depends(require_auth)):
+    """A cover the page may use as a WebGL texture (see app/covers.py)."""
+    try:
+        body, kind = covers.fetch(src)
+    except covers.CoverError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    return Response(body, media_type=kind, headers={"Cache-Control": "private, max-age=2592000"})
 
 
 @app.get("/api/books/{book_id}")

@@ -127,7 +127,7 @@ function shelfLibraryScope() {
 
 // route a shelf book tap to the manage sheet
 function openShelfBook(item) {
-  openEditionSheet(item.id);
+  return openEditionSheet(item.id);
 }
 
 function renderLibraryButton() {

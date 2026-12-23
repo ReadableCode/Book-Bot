@@ -509,7 +509,7 @@ button.bulk-row { cursor: pointer; }
 }
 
 /* ============================================================
-   shelves — the walkable candlelit library (the showpiece view)
+   shelves — the firelit alcove (the showpiece view)
    Dark academia everywhere else stays flat; this view alone is
    allowed real depth: planks, spines, contact shadows.
    ============================================================ */
@@ -579,7 +579,7 @@ button.bulk-row { cursor: pointer; }
 /* the shelves view alone escapes the 640px phone column on big screens */
 #app.lib-wide { max-width: 1400px; }
 
-/* -- the 3D world: a WebGL canvas that fills the view -- */
+/* -- the alcove: a WebGL canvas that fills the view -- */
 
 .world3d {
   position: relative;
@@ -587,95 +587,138 @@ button.bulk-row { cursor: pointer; }
   border: 1px solid var(--border);
   border-radius: var(--radius);
   overflow: hidden;
-  background: #0d0906;
+  background: #0b0705;
   touch-action: none;      /* the canvas owns all gestures */
-  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
 }
-.world3d.walking { cursor: none; }
-.world3d canvas { display: block; width: 100%; height: 100%; }
+.world3d canvas { display: block; width: 100%; height: 100%; cursor: grab; }
+.world3d canvas:active { cursor: grabbing; }
 
-.world3d-hint {
+/* what shows before the room does, and in an empty library */
+.world3d-veil {
   position: absolute;
-  left: 50%; bottom: 14px;
-  transform: translateX(-50%);
+  inset: 0;
   z-index: 2;
-  pointer-events: none;
-  white-space: nowrap;
-  font-size: .68rem;
+  display: grid;
+  place-items: center;
+  padding: 2rem;
+  text-align: center;
+  font-size: .8rem;
+  font-style: italic;
   color: var(--ink-2);
-  background: rgba(22, 16, 9, .74);
+  pointer-events: none;
+}
+.world3d-veil::after {
+  content: "";
+  position: absolute;
+  left: 50%; top: calc(50% + 1.6rem);
+  width: 140px; height: 1px;
+  margin-left: -70px;
+  background: var(--green-bright);
+  transform: scaleX(var(--share, 0));
+  transition: transform .3s ease;
+}
+.world3d.ready .world3d-veil { visibility: hidden; }
+.world3d.ready.bare .world3d-veil { visibility: visible; font-size: 1rem; text-shadow: 0 0 4px #000, 0 1px 14px #000, 0 0 30px #000; }
+.world3d.ready .world3d-veil::after { display: none; }
+
+.world3d-foot {
+  position: absolute;
+  left: 0; right: 0; bottom: 0;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 28px 10px 10px;
+  pointer-events: none;
+  background: linear-gradient(transparent, rgba(8, 5, 3, .55));
+}
+.world3d:not(.ready) .world3d-foot, .world3d:not(.ready) .world3d-light { visibility: hidden; }
+
+.world3d-hint, .world3d-focus {
+  max-width: 92%;
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  color: var(--ink-2);
+  background: rgba(16, 11, 7, .72);
   border: 1px solid var(--border);
   border-radius: 999px;
-  padding: .35rem .8rem;
-  backdrop-filter: blur(6px);
-  transition: opacity .8s ease;
+  padding: .3rem .85rem;
+  font-size: .72rem;
+  transition: opacity .3s ease;
 }
+.world3d-hint { transition-duration: .8s; }
 .world3d-hint.gone { opacity: 0; }
-
-/* first-person crosshair — only while walking (pointer locked) */
-.world3d-crosshair {
-  position: absolute;
-  left: 50%; top: 50%;
-  width: 5px; height: 5px;
-  margin: -2.5px 0 0 -2.5px;
-  border-radius: 50%;
-  background: rgba(234, 223, 200, .55);
-  box-shadow: 0 0 0 1px rgba(10, 6, 3, .4);
-  z-index: 2;
-  pointer-events: none;
-  opacity: 0;
-  transition: opacity .2s ease, transform .15s ease, background .15s ease;
-}
-.world3d.walking .world3d-crosshair { opacity: 1; }
-.world3d-crosshair.hot {
-  background: var(--green-bright);
-  transform: scale(1.7);
-  box-shadow: 0 0 8px rgba(220, 180, 92, .8);
-}
-
-/* the title of whatever the crosshair rests on */
+/* the title of whatever the pointer rests on, in the hint's place */
 .world3d-focus {
   position: absolute;
-  left: 50%; bottom: 48px;
-  transform: translateX(-50%);
-  z-index: 2;
-  pointer-events: none;
-  max-width: 86%;
-  overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  font-size: .74rem;
+  top: 28px;
   font-style: italic;
   color: var(--ink);
-  background: rgba(22, 16, 9, .78);
-  border: 1px solid rgba(201, 168, 76, .3);
-  border-radius: 999px;
-  padding: .3rem .85rem;
+  border-color: rgba(201, 168, 76, .3);
   opacity: 0;
-  transition: opacity .2s ease;
 }
 .world3d-focus.on { opacity: 1; }
 
-/* touch move-stick: appears under the left thumb */
-.world3d-stick {
+/* one button per group: takes you to its shelf */
+.world3d-stops {
+  display: flex;
+  gap: 6px;
+  max-width: 100%;
+  overflow-x: auto;
+  scrollbar-width: none;
+  pointer-events: auto;
+  touch-action: pan-x;
+}
+.world3d-stops::-webkit-scrollbar { display: none; }
+.world3d-stops button, .world3d-light {
+  flex: none;
+  min-height: 34px;
+  color: var(--ink-2);
+  background: rgba(16, 11, 7, .72);
+  border: 1px solid rgba(201, 168, 76, .22);
+  border-radius: 999px;
+  cursor: pointer;
+  transition: color .15s ease, border-color .15s ease;
+}
+.world3d-stops button { padding: .3rem .8rem; font-size: .74rem; white-space: nowrap; }
+.world3d-stops button span { color: var(--muted); font-size: .66rem; }
+.world3d-stops button:hover, .world3d-light:hover, .world3d-stops button.on {
+  color: var(--green-bright);
+  border-color: rgba(220, 180, 92, .6);
+}
+
+/* sun, setting sun, candle */
+.world3d-light {
   position: absolute;
-  width: 92px; height: 92px;
-  margin: -46px 0 0 -46px;
-  border-radius: 50%;
-  border: 1px solid rgba(201, 168, 76, .35);
-  background: rgba(22, 16, 9, .3);
+  top: 10px; right: 10px;
   z-index: 2;
-  pointer-events: none;
-  display: none;
+  width: 38px; height: 38px;
+  display: grid;
+  place-items: center;
 }
-.world3d-stick.live { display: block; }
-.world3d-stick-nub {
-  position: absolute;
-  left: 50%; top: 50%;
-  width: 36px; height: 36px;
-  margin: -18px 0 0 -18px;
-  border-radius: 50%;
-  background: rgba(220, 180, 92, .4);
-  border: 1px solid rgba(220, 180, 92, .6);
+.world3d-light::before {
+  content: "";
+  width: 18px; height: 18px;
+  background: currentColor;
+  -webkit-mask: var(--icon) center / contain no-repeat;
+  mask: var(--icon) center / contain no-repeat;
 }
+.world3d-light[data-hour="morning"] {
+  --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round'%3E%3Ccircle cx='12' cy='12' r='4.2'/%3E%3Cpath d='M12 2.5v3M12 18.5v3M2.5 12h3M18.5 12h3M5.3 5.3l2.1 2.1M16.6 16.6l2.1 2.1M18.7 5.3l-2.1 2.1M7.4 16.6l-2.1 2.1'/%3E%3C/svg%3E");
+}
+.world3d-light[data-hour="dusk"] {
+  --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round'%3E%3Cpath d='M7 15a5 5 0 0 1 10 0M2.5 15H4M20 15h1.5M12 5v2.5M5.3 8.3l1.6 1.6M18.7 8.3l-1.6 1.6M3 19h18'/%3E%3C/svg%3E");
+}
+.world3d-light[data-hour="candlelight"] {
+  --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 2.5c2.2 2.4 2.6 3.7 2.6 4.7a2.6 2.6 0 0 1-5.2 0c0-1 .4-2.3 2.6-4.7zM12 9.8v1.7M9 11.5h6V20H9zM6 21.5h12'/%3E%3C/svg%3E");
+}
+
+/* while a book is in hand the room dims itself, so the backdrop lets it show */
+.holding-book .sheet-backdrop { background: rgba(10, 6, 3, .18); }
+/* on a phone the sheet stops lower, and the book floats above it */
+@media (max-width: 760px) { .holding-book .sheet { max-height: 62dvh; } }
 
 .bookcase::before {
   content: "";

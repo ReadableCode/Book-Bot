@@ -21,8 +21,8 @@ What it does:
 - Shared libraries: a household can co-own one library, while reading
   history (status, ratings, dates, notes) stays per user.
 - A bulk add mode for shelving a whole stack with one tap per book.
-- A 3D library view: the shelves render as a walkable rotunda with every
-  book textured with its cover.
+- A 3D library view: a candlelit alcove around an enchanted rose, where
+  the books on the shelves are the ones you own, wearing their own covers.
 - Self-contained: `docker compose up --build` brings up the whole stack
   (Postgres, PostgREST and the app). See "Run it with Docker".
 
@@ -144,10 +144,16 @@ row matched by 6.
   (style-terminal-navy tokens). Barcode scanning via the native
   BarcodeDetector API where available, vendored ZXing elsewhere
   (iPhone Safari). Installable to the home screen.
-- **shelves**: the library tab renders a real-time 3D rotunda
-  (vendored Three.js): wooden bookcases in an arc, each book a physical
-  object textured with its cover, GSAP-driven flights when regrouping by
-  genre, type or author. Falls back to a CSS bookcase without WebGL.
+- **shelves**: the shelves tab renders a real-time 3D alcove
+  (`app/static/alcove`, vendored Three.js). Every book on the shelves is one
+  in the library, and books fly to new places when regrouped by genre, type,
+  author or read. Tapping one brings it to hand beside its sheet. The wishlist
+  and reading log lie on the two tables. Covers from catalogs without CORS
+  come through `/api/cover`. The room's light is baked ahead of time by
+  `tools/alcove/build.py` (Blender's renderer, run on a workstation, output
+  committed), so a page draws it without computing any lighting; the button in
+  the corner blends morning, dusk and candlelight. Falls back to a CSS
+  bookcase without WebGL 2.
 
 ## Accounts and shared libraries
 
@@ -301,4 +307,5 @@ docs/screenshots/ screenshots of the app
 scripts/          create_user.py, manage_user.py, manage_library.py,
                   import_scans.py, seed_books.py, init_db.py
 tests/            pytest suite (real PostgREST + real database)
+tools/alcove/     builds the 3D room: model, textures, baked light
 ```
