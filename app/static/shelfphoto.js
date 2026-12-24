@@ -39,28 +39,164 @@ $("#shelf-photo-start").addEventListener("click", () => {
 $("#shelf-photo-input").addEventListener("change", async (ev) => {
   const file = ev.target.files && ev.target.files[0];
   if (!file) return;
-  let blob;
+  let bitmap;
   try {
-    blob = await shelfShrink(file);
+    bitmap = await createImageBitmap(file);
   } catch {
     toast("couldn't open that photo", "err");
     return;
   }
+  shelfCropOpen(bitmap);
+});
+
+/* Crop: the photo opens full screen with a box over all of it; dragging
+   its edges in to one shelf keeps the half-shelves above and below out of
+   what Claude reads. The box lives in fractions of the photo (0..1), so
+   the preview can be any size and the crop is cut from the full-resolution
+   bitmap. Dragging outside the box draws a new one. */
+const SHELF_CROP_MIN = 0.04; // smallest box side, as a fraction of the photo
+
+let shelfCrop = null; // {bitmap, x0, y0, x1, y1}
+let shelfCropDrag = null; // {edge, fx, fy, orig}
+
+function shelfCropOpen(bitmap) {
+  shelfCrop = { bitmap, x0: 0, y0: 0, x1: 1, y1: 1 };
+  $("#shelf-crop").classList.remove("hidden");
+  shelfCropLayout();
+}
+
+function shelfCropClose() {
+  if (shelfCrop) shelfCrop.bitmap.close();
+  shelfCrop = null;
+  shelfCropDrag = null;
+  $("#shelf-crop").classList.add("hidden");
+}
+
+function shelfCropLayout() {
+  if (!shelfCrop) return;
+  const { bitmap } = shelfCrop;
+  const stage = $("#shelf-crop-stage");
+  const pad = parseFloat(getComputedStyle(stage).paddingLeft) || 0;
+  const room = { w: stage.clientWidth - 2 * pad, h: stage.clientHeight - 2 * pad };
+  const scale = Math.min(room.w / bitmap.width, room.h / bitmap.height);
+  const w = Math.max(1, Math.round(bitmap.width * scale));
+  const h = Math.max(1, Math.round(bitmap.height * scale));
+  const dpr = window.devicePixelRatio || 1;
+  const canvas = $("#shelf-crop-canvas");
+  canvas.width = Math.round(w * dpr);
+  canvas.height = Math.round(h * dpr);
+  canvas.style.width = `${w}px`;
+  canvas.style.height = `${h}px`;
+  canvas.getContext("2d").drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  shelfCropBox();
+}
+
+function shelfCropBox() {
+  const { x0, y0, x1, y1 } = shelfCrop;
+  const box = $("#shelf-crop-box").style;
+  box.left = `${x0 * 100}%`;
+  box.top = `${y0 * 100}%`;
+  box.width = `${(x1 - x0) * 100}%`;
+  box.height = `${(y1 - y0) * 100}%`;
+}
+
+const shelfClamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
+
+function shelfCropPoint(ev) {
+  const r = $("#shelf-crop-frame").getBoundingClientRect();
+  return {
+    fx: shelfClamp((ev.clientX - r.left) / r.width, 0, 1),
+    fy: shelfClamp((ev.clientY - r.top) / r.height, 0, 1),
+  };
+}
+
+$("#shelf-crop-stage").addEventListener("pointerdown", (ev) => {
+  if (!shelfCrop || shelfCropDrag) return;
+  const handle = ev.target.closest("[data-edge]");
+  const { fx, fy } = shelfCropPoint(ev);
+  const { x0, y0, x1, y1 } = shelfCrop;
+  shelfCropDrag = { edge: handle ? handle.dataset.edge : "draw", fx, fy, orig: { x0, y0, x1, y1 }, id: ev.pointerId };
+  ev.currentTarget.setPointerCapture(ev.pointerId);
+  ev.preventDefault();
+});
+
+$("#shelf-crop-stage").addEventListener("pointermove", (ev) => {
+  const d = shelfCropDrag;
+  if (!d || ev.pointerId !== d.id) return;
+  const { fx, fy } = shelfCropPoint(ev);
+  const o = d.orig;
+  const c = shelfCrop;
+  if (d.edge === "draw") {
+    c.x0 = Math.min(d.fx, fx); c.x1 = Math.max(d.fx, fx);
+    c.y0 = Math.min(d.fy, fy); c.y1 = Math.max(d.fy, fy);
+  } else if (d.edge === "move") {
+    const dx = shelfClamp(fx - d.fx, -o.x0, 1 - o.x1);
+    const dy = shelfClamp(fy - d.fy, -o.y0, 1 - o.y1);
+    c.x0 = o.x0 + dx; c.x1 = o.x1 + dx;
+    c.y0 = o.y0 + dy; c.y1 = o.y1 + dy;
+  } else {
+    const dx = fx - d.fx;
+    const dy = fy - d.fy;
+    if (d.edge.includes("n")) c.y0 = shelfClamp(o.y0 + dy, 0, o.y1 - SHELF_CROP_MIN);
+    if (d.edge.includes("s")) c.y1 = shelfClamp(o.y1 + dy, o.y0 + SHELF_CROP_MIN, 1);
+    if (d.edge.includes("w")) c.x0 = shelfClamp(o.x0 + dx, 0, o.x1 - SHELF_CROP_MIN);
+    if (d.edge.includes("e")) c.x1 = shelfClamp(o.x1 + dx, o.x0 + SHELF_CROP_MIN, 1);
+  }
+  shelfCropBox();
+});
+
+function shelfCropEnd(ev) {
+  const d = shelfCropDrag;
+  if (!d || ev.pointerId !== d.id) return;
+  const c = shelfCrop;
+  // a tap or a sliver outside the box is not a new crop: keep the old one
+  if (d.edge === "draw" && (c.x1 - c.x0 < SHELF_CROP_MIN || c.y1 - c.y0 < SHELF_CROP_MIN)) {
+    Object.assign(c, d.orig);
+    shelfCropBox();
+  }
+  shelfCropDrag = null;
+}
+$("#shelf-crop-stage").addEventListener("pointerup", shelfCropEnd);
+$("#shelf-crop-stage").addEventListener("pointercancel", shelfCropEnd);
+
+window.addEventListener("resize", shelfCropLayout);
+
+$("#shelf-crop-cancel").addEventListener("click", shelfCropClose);
+
+$("#shelf-crop-reset").addEventListener("click", () => {
+  if (!shelfCrop) return;
+  Object.assign(shelfCrop, { x0: 0, y0: 0, x1: 1, y1: 1 });
+  shelfCropBox();
+});
+
+$("#shelf-crop-go").addEventListener("click", async () => {
+  if (!shelfCrop) return;
+  let blob;
+  try {
+    blob = await shelfCropBlob();
+  } catch {
+    toast("couldn't crop that photo", "err");
+    return;
+  } finally {
+    shelfCropClose();
+  }
   shelfRead(blob);
 });
 
-/* Phone photos are 12+ megapixels; the model reads at most 2576px on the
-   long edge, so shrinking here costs no accuracy and saves the upload. */
-async function shelfShrink(file) {
-  const bitmap = await createImageBitmap(file);
-  const scale = Math.min(1, SHELF_MAX_EDGE / Math.max(bitmap.width, bitmap.height));
-  const w = Math.round(bitmap.width * scale);
-  const h = Math.round(bitmap.height * scale);
+/* Cut the box out of the full-resolution photo. Phone photos are 12+
+   megapixels; the model reads at most 2576px on the long edge, so
+   shrinking the crop past that costs no accuracy and saves the upload. */
+function shelfCropBlob() {
+  const { bitmap, x0, y0, x1, y1 } = shelfCrop;
+  const sx = Math.round(x0 * bitmap.width);
+  const sy = Math.round(y0 * bitmap.height);
+  const sw = Math.max(1, Math.round((x1 - x0) * bitmap.width));
+  const sh = Math.max(1, Math.round((y1 - y0) * bitmap.height));
+  const scale = Math.min(1, SHELF_MAX_EDGE / Math.max(sw, sh));
   const canvas = document.createElement("canvas");
-  canvas.width = w;
-  canvas.height = h;
-  canvas.getContext("2d").drawImage(bitmap, 0, 0, w, h);
-  bitmap.close();
+  canvas.width = Math.max(1, Math.round(sw * scale));
+  canvas.height = Math.max(1, Math.round(sh * scale));
+  canvas.getContext("2d").drawImage(bitmap, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
   return new Promise((resolve, reject) =>
     canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("encode failed"))), "image/jpeg", 0.88));
 }

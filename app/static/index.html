@@ -72,8 +72,8 @@
               straight into the library — and it stops you when a book doesn't go in.</p>
             <button id="shelf-photo-start" class="btn secondary wide hidden">photograph a shelf</button>
             <input id="shelf-photo-input" type="file" accept="image/*" hidden>
-            <p id="shelf-photo-hint" class="hint bulk-hint hidden">shelf photo: one shelf at a time, close
-              enough to read the spines. you check the list, pick each binding, then add them all.</p>
+            <p id="shelf-photo-hint" class="hint bulk-hint hidden">shelf photo: close enough to read the
+              spines, then crop it down to one shelf. you check the list, pick each binding, then add them all.</p>
           </div>
           <button id="scan-stop" class="btn secondary wide hidden">stop camera</button>
           <div id="scan-status" class="scan-status"></div>
@@ -194,6 +194,31 @@
     </div>
     <button type="button" id="install-btn" class="btn primary hidden">install</button>
     <button type="button" id="install-close" class="install-close" aria-label="dismiss">✕</button>
+  </div>
+
+  <!-- shelf photo crop: frame one shelf before the spines are read -->
+  <div id="shelf-crop" class="shelf-crop hidden" role="dialog" aria-label="crop the shelf photo">
+    <p class="shelf-crop-hint">drag the edges in to just one shelf</p>
+    <div id="shelf-crop-stage" class="shelf-crop-stage">
+      <div id="shelf-crop-frame" class="shelf-crop-frame">
+        <canvas id="shelf-crop-canvas"></canvas>
+        <div id="shelf-crop-box" class="shelf-crop-box" data-edge="move">
+          <span class="h c" data-edge="nw" style="left:0;top:0"></span>
+          <span class="h c" data-edge="ne" style="left:100%;top:0"></span>
+          <span class="h c" data-edge="sw" style="left:0;top:100%"></span>
+          <span class="h c" data-edge="se" style="left:100%;top:100%"></span>
+          <span class="h ns" data-edge="n" style="left:50%;top:0"></span>
+          <span class="h ns" data-edge="s" style="left:50%;top:100%"></span>
+          <span class="h ew" data-edge="w" style="left:0;top:50%"></span>
+          <span class="h ew" data-edge="e" style="left:100%;top:50%"></span>
+        </div>
+      </div>
+    </div>
+    <div class="shelf-crop-bar">
+      <button type="button" id="shelf-crop-cancel" class="btn secondary">cancel</button>
+      <button type="button" id="shelf-crop-reset" class="btn secondary">whole photo</button>
+      <button type="button" id="shelf-crop-go" class="btn primary">read this shelf</button>
+    </div>
   </div>
 
   <div id="toast" class="toast hidden"></div>
