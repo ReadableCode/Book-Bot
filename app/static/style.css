@@ -394,6 +394,19 @@ button.bulk-row { cursor: pointer; }
 .sheet-actions { display: flex; flex-direction: column; gap: .5rem; margin-top: .9rem; }
 .sheet-actions .btnrow { display: flex; gap: .5rem; }
 .sheet-actions .btnrow .btn { flex: 1; }
+/* save and remove stay in reach however short the sheet is */
+.sheet-keys {
+  position: sticky; bottom: 0; z-index: 1;
+  padding: .5rem 0 max(.5rem, calc(env(safe-area-inset-bottom) * .7));
+  background: var(--surface);
+}
+.card-remove {
+  flex: none; align-self: center; margin-left: auto;
+  min-width: 40px; min-height: 40px; padding: 0 .7rem;
+  background: none; border: 1px solid transparent; border-radius: 999px;
+  color: var(--muted); font: inherit; font-size: .8rem; cursor: pointer;
+}
+.card-remove:hover, .card-remove[data-armed="1"] { color: var(--dot-red); border-color: currentColor; }
 
 .desc {
   color: var(--ink-2); font-size: .78rem; line-height: 1.6;
@@ -576,8 +589,8 @@ button.bulk-row { cursor: pointer; }
   column-gap: 1.5rem;
 }
 
-/* the shelves view alone escapes the 640px phone column on big screens */
-#app.lib-wide { max-width: 1400px; }
+/* the shelves view alone escapes the 640px phone column: it takes the whole window */
+#app.lib-wide { max-width: none; }
 
 /* -- the alcove: a WebGL canvas that fills the view -- */
 
@@ -592,6 +605,7 @@ button.bulk-row { cursor: pointer; }
   user-select: none;
   -webkit-user-select: none;
 }
+@media (min-width: 900px) { .world3d { height: max(420px, calc(100dvh - 206px)); } }
 .world3d canvas { display: block; width: 100%; height: 100%; cursor: grab; }
 .world3d canvas:active { cursor: grabbing; }
 
@@ -635,7 +649,7 @@ button.bulk-row { cursor: pointer; }
   pointer-events: none;
   background: linear-gradient(transparent, rgba(8, 5, 3, .55));
 }
-.world3d:not(.ready) .world3d-foot, .world3d:not(.ready) .world3d-light { visibility: hidden; }
+.world3d:not(.ready) :is(.world3d-foot, .world3d-light, .world3d-full) { visibility: hidden; }
 
 .world3d-hint, .world3d-focus {
   max-width: 92%;
@@ -650,6 +664,7 @@ button.bulk-row { cursor: pointer; }
 }
 .world3d-hint { transition-duration: .8s; }
 .world3d-hint.gone { opacity: 0; }
+.world3d-hint:has(+ .world3d-focus.on) { opacity: 0; transition-duration: .15s; }  /* they share a spot */
 /* the title of whatever the pointer rests on, in the hint's place */
 .world3d-focus {
   position: absolute;
@@ -672,7 +687,7 @@ button.bulk-row { cursor: pointer; }
   touch-action: pan-x;
 }
 .world3d-stops::-webkit-scrollbar { display: none; }
-.world3d-stops button, .world3d-light {
+.world3d-stops button, .world3d-light, .world3d-full {
   flex: none;
   min-height: 34px;
   color: var(--ink-2);
@@ -684,13 +699,32 @@ button.bulk-row { cursor: pointer; }
 }
 .world3d-stops button { padding: .3rem .8rem; font-size: .74rem; white-space: nowrap; }
 .world3d-stops button span { color: var(--muted); font-size: .66rem; }
-.world3d-stops button:hover, .world3d-light:hover, .world3d-stops button.on {
+.world3d-stops button:hover, .world3d-light:hover, .world3d-full:hover, .world3d-stops button.on {
   color: var(--green-bright);
   border-color: rgba(220, 180, 92, .6);
 }
 
-/* sun, setting sun, candle */
-.world3d-light {
+/* full screen: the room covers the page, and the sort buttons float over it.
+   The detail sheet and toasts are higher still, so everything keeps working */
+.shelves-full { overflow: hidden; }
+.shelves-full .world3d {
+  position: fixed; inset: 0; z-index: 15;
+  height: auto;
+  border: none; border-radius: 0;
+}
+.shelves-full .shelves-head { position: static; }  /* or its own layer would keep the buttons under the room */
+.shelves-full #shelf-mode {
+  position: fixed; z-index: 16;
+  top: calc(10px + env(safe-area-inset-top)); left: 50%;
+  transform: translateX(-50%);
+  width: min(460px, calc(100vw - 124px));
+  background: rgba(16, 11, 7, .72);
+}
+.shelves-full .world3d-foot { padding-bottom: calc(12px + env(safe-area-inset-bottom)); }
+.shelves-full .world3d-light, .shelves-full .world3d-full { margin-top: env(safe-area-inset-top); }
+
+/* sun, setting sun, candle; and under it, full screen */
+.world3d-light, .world3d-full {
   position: absolute;
   top: 10px; right: 10px;
   z-index: 2;
@@ -698,7 +732,14 @@ button.bulk-row { cursor: pointer; }
   display: grid;
   place-items: center;
 }
-.world3d-light::before {
+.world3d-full {
+  top: 56px;
+  --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5'/%3E%3C/svg%3E");
+}
+.shelves-full .world3d-full {
+  --icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5'/%3E%3C/svg%3E");
+}
+.world3d-light::before, .world3d-full::before {
   content: "";
   width: 18px; height: 18px;
   background: currentColor;

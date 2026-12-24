@@ -950,9 +950,9 @@ async function openEditionSheet(bookId) {
         </div></label>
       <label class="field"><span>library notes (shared)</span>
         <textarea id="edit-notes" rows="2" placeholder="signed copy, loaned to mom, …">${esc(book.notes || "")}</textarea></label>
-      <div class="btnrow">
+      <div class="btnrow sheet-keys">
         <button class="btn primary" id="edit-save">save</button>
-        <button class="btn danger" id="edit-delete">remove</button>
+        <button class="btn danger" id="edit-delete">${book.status === "wishlist" ? "remove from wishlist" : "remove"}</button>
       </div>
       <label class="field"><span>own a different edition too? pick its format</span>
         ${formatSelect("new-ed-format", "")}</label>
@@ -1036,7 +1036,10 @@ async function openDeskListSheet(kind) {
               ? `<span class="chip warn">✩ wishlist</span>${it.format ? `<span class="chip">${esc(it.format)}</span>` : ""}`
               : `${readChip(it.status)}${it.rating ? `<span class="chip">${"★".repeat(it.rating)}</span>` : ""}`}</div>
           </div>
+          ${isWish ? `<button class="card-remove" aria-label="remove ${esc(it.title || "")} from the wishlist">✕</button>` : ""}
         </div>`).join("");
+      itemsBox.querySelectorAll(".card-remove").forEach((btn, i) =>
+        bindDelete(btn, items[i].id, { ask: "remove?", done: renderItems }));
       itemsBox.querySelectorAll(".book-card").forEach((card) =>
         card.addEventListener("click", () => {
           const it = items[Number(card.dataset.idx)];
@@ -1094,12 +1097,14 @@ async function openDeskListSheet(kind) {
   });
 }
 
-function bindDelete(btn, bookId) {
-  btn.addEventListener("click", async () => {
+function bindDelete(btn, bookId, { ask = "tap again to confirm removal", done = closeSheet } = {}) {
+  const label = btn.textContent;
+  btn.addEventListener("click", async (e) => {
+    e.stopPropagation();      // in a list, the row behind it opens the book
     if (!btn.dataset.armed) {
       btn.dataset.armed = "1";
-      btn.textContent = "tap again to confirm removal";
-      setTimeout(() => { btn.dataset.armed = ""; btn.textContent = "remove"; }, 3000);
+      btn.textContent = ask;
+      setTimeout(() => { btn.dataset.armed = ""; btn.textContent = label; }, 3000);
       return;
     }
     try {
@@ -1107,7 +1112,7 @@ function bindDelete(btn, bookId) {
       toast("removed (reading history kept)", "ok");
       refreshStats();
       invalidateBooks();
-      closeSheet();
+      done();
       if (currentView === "library" || currentView === "wishlist") loadList(currentView);
     } catch (err) { toast(err.message, "err"); }
   });

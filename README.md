@@ -147,13 +147,15 @@ row matched by 6.
 - **shelves**: the shelves tab renders a real-time 3D alcove
   (`app/static/alcove`, vendored Three.js). Every book on the shelves is one
   in the library, and books fly to new places when regrouped by genre, type,
-  author or read. Tapping one brings it to hand beside its sheet. The wishlist
-  and reading log lie on the two tables. Covers from catalogs without CORS
-  come through `/api/cover`. The room's light is baked ahead of time by
+  author or read. Tapping one brings it to hand beside its sheet, and
+  tapping a window or the rose steps up to it. The wishlist and reading log
+  lie on the two tables; tapping either opens its list to add books, and to
+  remove them from the wishlist. The corner buttons change the light and go
+  full screen (`f` on a keyboard). Covers from catalogs without CORS come
+  through `/api/cover`. The room's light is baked ahead of time by
   `tools/alcove/build.py` (Blender's renderer, run on a workstation, output
-  committed), so a page draws it without computing any lighting; the button in
-  the corner blends morning, dusk and candlelight. Falls back to a CSS
-  bookcase without WebGL 2.
+  committed), so a page draws morning, dusk and candlelight without
+  computing any lighting. Falls back to a CSS bookcase without WebGL 2.
 
 ## Accounts and shared libraries
 

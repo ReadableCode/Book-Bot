@@ -6,19 +6,25 @@ import { Books, ease, sizeOf } from "./books.js";
 import { loadFonts } from "./covers.js";
 import { Held } from "./held.js";
 import { arrange } from "./layout.js";
-import { candles, dust, hearth, Plaques, rose, sky } from "./props.js";
+import { candles, dust, hearth, Plaques, quill, rose, sky } from "./props.js";
 import { loadRoom, Room } from "./room.js";
 import { Stage } from "./stage.js";
 
 const { Vector3 } = THREE;
 const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 const mix = (a, b, t) => a + (b - a) * t;
-const REST = { turn: 0, back: 1.55, tilt: -0.055, eye: 1.62 };       // where the reader stands to begin with
+/* where the reader stands to begin with. The camera swings round (px, pz),
+   the middle of the room unless something is being looked at closely; rise
+   is how much of the step over the rose it takes on the way, and glass how
+   far the eye has got used to the light outside */
+const REST = { turn: 0, back: 1.55, tilt: -0.055, eye: 1.62, px: 0, pz: 0, rise: 1, glass: 0 };
+const ROOM = { px: 0, pz: 0, rise: 1, glass: 0 };
 const NEAR = -2.05, FAR = 1.8;                                    // how close to the shelves, how far back
 const TAP = 9;                                                    // pixels a finger may wander and still tap
 
 export class View {
-  /* on: {tap(rec), ledger(kind), hover(rec | {ledger} | null), touch(), ready(), hour(n)}
+  /* on: {tap(rec), ledger(kind), hover(rec | {ledger} | {place, near} | null),
+     place(near), touch()}
      calm(): true when the reader prefers less motion; headers(): for /api/cover */
   constructor(box, { on, calm, headers }) {
     Object.assign(this, { box, on, calm, headers });
@@ -51,6 +57,9 @@ export class View {
     this.dust = dust(this.small ? 420 : 1000, material);
     world.add(this.room.group, this.books.group, this.plaques.mesh, sky(model.windows, material), candles(model.flames, material),
       hearth(model.meta.fire, material), this.rose.group);
+    const desk = model.meta.tables.find((t) => t.kind === "wishlist");
+    this.quill = quill(desk, material);
+    world.add(this.quill.group);
     const g = new THREE.BufferGeometry();
     for (const [k, v] of Object.entries(this.books.shape)) {
       if (k === "index") g.setIndex(v); else g.setAttribute(k, new THREE.Float32BufferAttribute(v[0], v[1]));
@@ -58,6 +67,7 @@ export class View {
     this.held = new Held({ books: this.books, material, geometry: g, spines: this.books.spines, calm: this.calm, headers: this.headers });
     scene.add(this.held.mesh, this.dust);
     this.ledgers = model.meta.tables.map((t) => new Ledger(t));
+    this.places = [new Flower(model.meta.rose), ...model.windows.map((w) => new Window(w))];
     this.room.open(model.meta.always);
     this.ready = true;
     this.enterRoom();
@@ -113,10 +123,28 @@ export class View {
     const low = Math.min(...y), high = Math.max(...y) + 0.42, { camera } = this.stage;
     const half = Math.tan(camera.fov * Math.PI / 360), tall = (high - low) * 0.56 / half, wide = 0.72 / (half * camera.aspect);
     const away = Math.max(tall, wide, 1.5), middle = (low + high) / 2, eye = clamp(mix(1.5, middle, 0.55), 1.25, 1.85);
-    this.glide({ turn: rows[0].bay * this.model.meta.step, back: clamp(away - 3.8, NEAR, FAR), eye, tilt: Math.atan2(middle - eye, away) }, 1.7);
+    this.focused = null;
+    this.glide({
+      ...ROOM, turn: rows[0].bay * this.model.meta.step, back: clamp(away - 3.8, NEAR, FAR), eye, tilt: Math.atan2(middle - eye, away),
+    }, 1.7);
   }
 
-  rest() { this.glide(REST, 2); }
+  rest() { this.focused = null; this.glide(REST, 2); }
+
+  // up close to a window or the rose; leave() goes back to where they stood
+  focus(place) {
+    if (!this.focused) this.before = { ...(this.trip?.to || this.to) };
+    this.focused = place;
+    this.glide(place.pose(this.stage.camera), 2);
+    this.on.place(true);
+  }
+
+  leave() {
+    this.focused = null;
+    this.glide(this.before, 1.7);
+    this.trip.home = true;
+    this.on.place(false);
+  }
 
   glide(goal, seconds) {
     const from = { ...this.to }, to = { ...from, ...goal };
@@ -146,7 +174,8 @@ export class View {
     }
     const held = (a, b) => (keys.has(a) || keys.has(b) ? 1 : 0);
     const aside = held("KeyD", "ArrowRight") - held("KeyA", "ArrowLeft"), on = held("KeyW", "ArrowUp") - held("KeyS", "ArrowDown");
-    if ((aside || on) && !this.held.busy) {
+    if (on && this.focused) this.leave();
+    else if ((aside || on) && !this.held.busy) {
       this.trip = null;
       const fast = held("ShiftLeft", "ShiftRight") ? 2 : 1;
       to.turn += aside * dt * 0.8 * fast;
@@ -161,17 +190,18 @@ export class View {
     drift.tilt *= fade;
     to.tilt = clamp(to.tilt, -0.6, 0.9);
     to.back = clamp(to.back, NEAR, FAR);
-    if (to.back > 0.6 && !this.trip) to.eye += (REST.eye - to.eye) * (1 - Math.exp(-dt * 2));
+    if (!this.trip && !this.focused) for (const n in ROOM) to[n] += (ROOM[n] - to[n]) * (1 - Math.exp(-dt * 3));   // a step back cut short by a drag still ends in the room
+    if (to.back > 0.6 && !this.trip && !this.focused) to.eye += (REST.eye - to.eye) * (1 - Math.exp(-dt * 2));
     const k = 1 - Math.exp(-dt * (this.trip ? 30 : 12)), t = u.uTime.value, sway = this.calm() ? 0 : 1;
     for (const n in to) at[n] = mix(at[n], to[n], k);
 
     // the path to the shelves passes over the rose, so rise a little there
-    const over = 0.12 * Math.exp(-(((at.back - 0.15) / 0.35) ** 2));
+    const over = 0.12 * at.rise * Math.exp(-(((at.back - 0.15) / 0.35) ** 2));
     const l = this.lean, q = 1 - Math.exp(-dt * 3);
     l.x += (l.tx - l.x) * q;
     l.y += (l.ty - l.y) * q;
-    camera.position.set(-Math.sin(at.turn) * at.back + Math.sin(t * 0.31) * 0.012 * sway,
-      at.eye + over + Math.sin(t * 0.43) * 0.008 * sway, Math.cos(at.turn) * at.back);
+    camera.position.set(at.px - Math.sin(at.turn) * at.back + Math.sin(t * 0.31) * 0.012 * sway,
+      at.eye + over + Math.sin(t * 0.43) * 0.008 * sway, at.pz + Math.cos(at.turn) * at.back);
     camera.rotation.set(at.tilt - l.y * 0.022 * sway, -at.turn - l.x * 0.035 * sway, 0, "YXZ");
     camera.updateMatrixWorld();
 
@@ -206,16 +236,18 @@ export class View {
     stage.u.uTime.value += dt;
     if (this.hourGoal !== undefined) stage.hour += (this.hourGoal - stage.hour) * (1 - Math.exp(-dt * 1.7));
     this.step(dt);
-    stage.setHour(this.lit);
+    stage.setHour(this.lit, this.at.glass);
     this.books.tick(dt);
     stage.dim = this.held.tick(dt, stage.u.uTime.value, stage.camera, this.freeSpace(), stage.exposure);
     if (!this.calm()) this.rose.turn(stage.u.uTime.value * 0.12);
+    this.quill.tick(dt, stage.u.uTime.value, this.calm());
     stage.draw((reflected) => this.room.show(reflected), [this.held.mesh, this.dust]);
     stage.pace(ms, now);
   }
 
   resize() {
     this.stage.resize();
+    if (this.focused) this.glide(this.focused.pose(this.stage.camera), 0.5);
     if (this.ready && this.running) this.stage.draw((reflected) => this.room.show(reflected), [this.held.mesh, this.dust]);
   }
 
@@ -247,11 +279,11 @@ export class View {
     return new THREE.Ray(camera.position.clone(), p.sub(camera.position).normalize());
   }
 
-  // the book or ledger under a point
+  // the book, ledger, window or rose under a point
   find(x, y, slack) {
     const ray = this.ray(x, y), book = this.books.pick(ray, slack);
     let best = book?.distance ?? Infinity, hit = book?.rec ?? null;
-    for (const l of this.ledgers) {
+    for (const l of [...this.ledgers, ...this.places, this.quill]) {
       const d = l.distance(ray);
       if (d < best) { best = d; hit = l; }
     }
@@ -261,18 +293,23 @@ export class View {
   tap(x, y) {
     if (this.held.busy) return;
     const hit = this.find(x, y, this.small ? 0.006 : 0) || (this.small ? null : this.books.hot);
-    if (!hit) return;
-    if (hit.ledger) this.on.ledger(hit.ledger);
-    else if (!hit.trip) this.on.tap(hit);
+    if (hit?.ledger) {
+      if (hit.ledger === "wishlist" && !this.calm()) this.quill.write();
+      this.on.ledger(hit.ledger);
+    } else if (hit?.b) {
+      if (!hit.trip) this.on.tap(hit);
+    } else if (this.focused) this.leave();
+    else if (hit) this.focus(hit);
   }
 
   hover(x, y) {
     const hit = this.held.busy ? null : this.find(x, y, 0);
     if (hit === this.hovered) return;
     this.hovered = hit;
-    this.books.hot = hit && !hit.ledger ? hit : null;
+    this.books.hot = hit?.b ? hit : null;
+    this.quill.hot = hit?.ledger === "wishlist";
     this.canvas.style.cursor = hit ? "pointer" : "grab";
-    this.on.hover(hit);
+    this.on.hover(hit?.place ? { place: hit.place, near: !!this.focused } : hit);
   }
 
   listen() {
@@ -335,7 +372,15 @@ export class View {
     };
     el.addEventListener("pointerup", up);
     el.addEventListener("pointercancel", up);
-    el.addEventListener("pointerleave", () => { if (this.ready) { this.hovered = null; this.books.hot = null; this.on.hover(null); } });
+    // a finger's tap is done by now; the click the browser sends after it would
+    // land on the sheet that tap just opened, and close it again
+    el.addEventListener("touchend", (e) => e.preventDefault(), { passive: false });
+    el.addEventListener("pointerleave", () => {
+      if (!this.ready) return;
+      this.hovered = this.books.hot = null;
+      this.quill.hot = false;
+      this.on.hover(null);
+    });
     el.addEventListener("wheel", (e) => {
       e.preventDefault();
       if (!this.ready || this.held.busy) return;
@@ -345,7 +390,7 @@ export class View {
 
     window.addEventListener("keydown", (e) => {
       if (!this.running || this.held?.busy || /^(INPUT|TEXTAREA|SELECT)$/.test(e.target?.tagName) || e.metaKey || e.ctrlKey || e.altKey) return;
-      if (e.code === "Escape") this.rest();
+      if (e.code === "Escape") { if (this.focused) this.leave(); else this.rest(); }
       if (!/^(Key[WASD]|Arrow(Up|Down|Left|Right)|Shift(Left|Right))$/.test(e.code)) return;
       this.keys.add(e.code);
       if (e.code.startsWith("Arrow")) e.preventDefault();
@@ -355,8 +400,56 @@ export class View {
   }
 
   approach(amount) {
+    if (this.focused) {                       // a little in or out, and well out means leaving
+      const { back } = this.focused.pose(this.stage.camera), next = this.to.back - amount * 0.35;
+      if (next > back + 0.3) { if (!this.trip) this.leave(); } else if (!this.trip) this.to.back = Math.max(back - 0.22, next);
+      return;
+    }
+    if (this.trip?.home) return;              // the rest of the scroll that stepped back
     this.trip = null;
     this.to.back = clamp(this.to.back - amount, NEAR, FAR);
+  }
+}
+
+// the rose: a tap on the flower or its stem, not on the shelves seen past it
+class Flower {
+  constructor([x, y, z]) {
+    Object.assign(this, { place: "rose", at: { x, y, z }, foot: new Vector3(x, y, z), top: new Vector3(x, y + 0.42, z) });
+  }
+
+  distance(ray) {
+    const p = new Vector3();
+    return ray.distanceSqToSegment(this.foot, this.top, p) < 0.1 ** 2 ? p.distanceTo(ray.origin) - 0.1 : Infinity;
+  }
+
+  pose({ fov, aspect }) {
+    const half = Math.tan(fov * Math.PI / 360), back = Math.max(0.235 / half, 0.17 / (half * aspect));
+    const eye = this.at.y + 0.55, middle = this.at.y + 0.29;
+    return { back, eye, tilt: Math.atan2(middle - eye, back), px: this.at.x, pz: this.at.z, rise: 0, glass: 0 };
+  }
+}
+
+// a window: near enough to look out of it
+class Window {
+  constructor({ c, r, n, w, h }) {
+    Object.assign(this, { place: "window", c: new Vector3(...c), r: new Vector3(...r), n: new Vector3(...n), w, h });
+    this.plane = new THREE.Plane().setFromNormalAndCoplanarPoint(this.n, this.c);
+  }
+
+  distance(ray) {
+    const p = ray.intersectPlane(this.plane, new Vector3());
+    if (!p) return Infinity;
+    const d = p.clone().sub(this.c);
+    return Math.abs(d.dot(this.r)) < this.w / 2 && Math.abs(d.y) < this.h / 2 ? p.distanceTo(ray.origin) : Infinity;
+  }
+
+  // standing at the glass, so turning looks about rather than walking round
+  pose({ fov, aspect }) {
+    const half = Math.tan(fov * Math.PI / 360), away = clamp(Math.max(0.60 / half, this.w * 0.54 / (half * aspect)), 1.05, 1.9);
+    return {
+      turn: Math.atan2(-this.n.x, this.n.z), back: 0, eye: this.c.y + 0.1, tilt: 0.02,
+      px: this.c.x + this.n.x * away, pz: this.c.z + this.n.z * away, rise: 0, glass: 1,
+    };
   }
 }
 

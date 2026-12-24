@@ -2,7 +2,8 @@
    rose. Only books in the library stand on its shelves, wearing their real
    covers. Sorting sends them through the air to new places, a tap brings
    one to hand and opens its sheet, and the wishlist and reading log lie on
-   the two tables. The room itself lives in alcove/ and is fetched the first
+   the two tables. A tap on a window or on the rose moves in close, and the
+   whole thing can fill the screen. The room itself lives in alcove/ and is fetched the first
    time the tab opens. Falls back to the DOM bookcase (ShelfDOM) when WebGL
    isn't available. Reuses app.js globals (api, token, authorsOf,
    openShelfBook, openReadSheet, openDeskListSheet). */
@@ -29,6 +30,7 @@
   const focusEl = $id("world3d-focus");
   const stopsEl = $id("world3d-stops");
   const lightEl = $id("world3d-light");
+  const fullEl = $id("world3d-full");
   const veilEl = $id("world3d-veil");
   const sheetEl = $id("sheet");
 
@@ -93,7 +95,7 @@
   let enriching = false;
   let enrichDone = false;
   let wishSyncing = false;
-  const filed = new Set();     // trophies already sent to the wishlist, once each
+  const tried = new Set();     // trophies sent to the wishlist since the page loaded
   let shown = false;           // books have been on the shelves at least once
   let piles = null;            // what lies on the tables
   let pilesSig = "";
@@ -112,8 +114,12 @@
     if (!hit) return;
     if (hit.ledger) {
       focusEl.textContent = hit.ledger === "wishlist"
-        ? "the wishlist ledger: browse and add books"
+        ? "the wishlist: browse, add and remove books"
         : "the reading log: browse and add books";
+      return;
+    }
+    if (hit.place) {
+      focusEl.textContent = hit.near ? "step back" : hit.place === "rose" ? "the enchanted rose" : "look outside";
       return;
     }
     const where = hit.kind === "wishlist" ? " · wishlist"
@@ -158,6 +164,30 @@
   });
   setHour(keptHour());
 
+  /* ---------- full screen ---------- */
+
+  const root = document.documentElement;
+  const isFull = () => root.classList.contains("shelves-full");
+
+  /* the class alone makes the room cover the page, so this works where the
+     browser has no full screen of its own to give (iPhone) */
+  function setFull(on) {
+    root.classList.toggle("shelves-full", on);
+    fullEl.title = on ? "leave full screen (f)" : "full screen (f)";
+    fullEl.setAttribute("aria-label", on ? "leave full screen" : "full screen");
+    if (on && !document.fullscreenElement) root.requestFullscreen?.({ navigationUI: "hide" }).catch(() => { /* the class is enough */ });
+    if (!on && document.fullscreenElement) document.exitFullscreen();
+  }
+  setFull(false);
+  fullEl.addEventListener("click", () => setFull(!isFull()));
+  document.addEventListener("fullscreenchange", () => { if (!document.fullscreenElement && isFull()) setFull(false); });
+  document.addEventListener("keydown", (e) => {
+    if (!viewVisible() || !view || e.metaKey || e.ctrlKey || e.altKey || !sheetEl.classList.contains("hidden")) return;
+    if (/^(INPUT|TEXTAREA|SELECT)$/.test(e.target?.tagName)) return;
+    if (e.code === "KeyF") setFull(!isFull());
+    else if (e.code === "Escape" && isFull() && !view.focused) setFull(false);
+  });
+
   /* ---------- the room ---------- */
 
   // a cheap look at whether this browser can draw it, before fetching any of it
@@ -182,6 +212,11 @@
         ledger: (kind) => openDeskListSheet(kind),
         hover: setFocus,
         touch: () => hintEl.classList.add("gone"),
+        place: (near) => {
+          setFocus(null);
+          stopsEl.querySelectorAll("button").forEach((b) => b.classList.remove("on"));
+          if (near) setHint(coarsePointer() ? "tap to step back" : "click to step back");
+        },
       },
     });
     room.setHour(keptHour(), true);
@@ -196,7 +231,7 @@
     document.addEventListener("visibilitychange", () => view.setRunning(!document.hidden && viewVisible()));
     new MutationObserver(() => {
       view.setRunning(!document.hidden && viewVisible());
-      if (viewVisible()) view.resize();
+      if (viewVisible()) view.resize(); else if (isFull()) setFull(false);
     }).observe(viewEl, { attributes: true, attributeFilter: ["class"] });
     new MutationObserver(sheetMoved).observe(sheetEl, { attributes: true, attributeFilter: ["class"] });
   }
@@ -329,11 +364,21 @@
     // every trophy belongs on the wishlist too: file the missing ones
     if (!wishSyncing) {
       const wished = new Set(wishlist.map((w) => String(w.work_id)));
+      // each is filed once, so taking it off the list sticks
+      const key = `bookbot_filed_${me?.username}`;
+      let filed = [];
+      try { filed = JSON.parse(localStorage.getItem(key) || "[]"); } catch { /* start empty */ }
+      const keep = (r) => {
+        if (filed.includes(String(r.work_id))) return;
+        filed.push(String(r.work_id));
+        localStorage.setItem(key, JSON.stringify(filed));
+      };
+      trophies.forEach((t) => { if (wished.has(String(t._readItem.work_id))) keep(t._readItem); });
       const missing = trophies.map((t) => t._readItem)
-        .filter((r) => !wished.has(String(r.work_id)) && !filed.has(String(r.work_id)));
+        .filter((r) => !filed.includes(String(r.work_id)) && !tried.has(String(r.work_id)));
       if (missing.length) {
         wishSyncing = true;
-        missing.forEach((r) => filed.add(String(r.work_id)));
+        missing.forEach((r) => tried.add(String(r.work_id)));
         Promise.all(missing.map((t) => api("/api/books", {
           method: "POST",
           body: JSON.stringify({
@@ -345,7 +390,7 @@
             },
             library_id: typeof targetLibraryId === "function" ? targetLibraryId() : null,
           }),
-        }).catch(() => { /* one failed filing shouldn't block the rest */ })))
+        }).then(() => keep(t), () => { /* one failed filing shouldn't block the rest */ })))
           .then(() => {
             wishSyncing = false;
             if (viewVisible()) enter();   // one bounded pass to lay the table again

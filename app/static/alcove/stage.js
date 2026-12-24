@@ -11,23 +11,24 @@ const mix = (a, b, t) => a + (b - a) * t;
 
 /* the light at three times of day; anything between is a blend.
    day, moon, candle and fire scale the traced light; mirrorDay and
-   mirrorNight the reflections; shaft and haze the air */
+   mirrorNight the reflections; shaft and haze the air; glass is what
+   standing at a window does to the exposure */
 const HOURS = [
   {
     day: [1.7, 1.56, 1.35], moon: [0.62, 0.62, 0.64], candle: 0.55, fire: 1.0, mirrorDay: 3.0, mirrorNight: 0.8,
-    shaft: [0.030, 0.027, 0.022], haze: [0.0012, 0.0012, 0.0012], exposure: 3.3,
+    shaft: [0.030, 0.027, 0.022], haze: [0.0012, 0.0012, 0.0012], exposure: 3.3, glass: 0.40,
     skyLow: [0.80, 0.86, 0.95], skyHigh: [0.60, 0.74, 1.0], snow: 0.3, skyK: 1.9,
     shadowTint: [0.96, 1.0, 1.06], lightTint: [1.03, 1.0, 0.95],
   },
   {
     day: [0.95, 0.46, 0.18], moon: [0.05, 0.055, 0.09], candle: 0.95, fire: 1.5, mirrorDay: 1.83, mirrorNight: 1.0,
-    shaft: [0.040, 0.018, 0.006], haze: [0.0016, 0.0012, 0.0010], exposure: 2.9,
+    shaft: [0.040, 0.018, 0.006], haze: [0.0016, 0.0012, 0.0010], exposure: 2.9, glass: 0.58,
     skyLow: [1.3, 0.50, 0.20], skyHigh: [0.30, 0.26, 0.42], snow: 0.1, skyK: 1.2,
     shadowTint: [0.96, 0.98, 1.06], lightTint: [1.05, 1.0, 0.93],
   },
   {
     day: [0.030, 0.052, 0.105], moon: [0.05, 0.085, 0.17], candle: 1.15, fire: 1.9, mirrorDay: 0.083, mirrorNight: 1.3,
-    shaft: [0.0032, 0.0056, 0.0116], haze: [0.0010, 0.0009, 0.0011], exposure: 2.9,
+    shaft: [0.0032, 0.0056, 0.0116], haze: [0.0010, 0.0009, 0.0011], exposure: 2.9, glass: 0.88,
     skyLow: [0.10, 0.17, 0.34], skyHigh: [0.020, 0.040, 0.105], snow: 1, skyK: 0.8,
     shadowTint: [0.94, 0.99, 1.10], lightTint: [1.05, 1.0, 0.92],
   },
@@ -122,13 +123,14 @@ export class Stage {
   resize() {
     const box = this.canvas.parentElement, w = box.clientWidth, h = box.clientHeight;
     if (!w || !h) return;
-    const cap = this.small ? 1.15e6 : 3.0e6;
+    const cap = this.small ? 1.15e6 : 4.2e6;
     const d = Math.min(devicePixelRatio || 1, 2, Math.sqrt(cap / (w * h))) * this.scale, W = Math.round(w * d), H = Math.round(h * d);
     if (this.main && W === this.main.width && H === this.main.height) return;
     this.renderer.setPixelRatio(1);
     this.renderer.setSize(W, H, false);
     this.camera.aspect = w / h;
-    this.camera.fov = w / h < 0.8 ? 66 : w / h < 1.25 ? 62 : 54;
+    // on a very wide window, less tall rather than stretched at the sides
+    this.camera.fov = w / h < 0.8 ? 66 : w / h < 1.25 ? 62 : Math.min(54, Math.atan(1.09 * h / w) * 360 / Math.PI);
     this.camera.updateProjectionMatrix();
     for (const t of [this.main, this.hazeA, this.hazeB, this.below, ...(this.glow || [])]) { t?.depthTexture?.dispose(); t?.dispose(); }
     const target = (a, b, o = {}) => new THREE.WebGLRenderTarget(Math.max(1, a | 0), Math.max(1, b | 0), {
@@ -162,7 +164,7 @@ export class Stage {
   /* ---------- light ---------- */
 
   // `lit` is how far the candles are, 0 to 1, while the room wakes up
-  setHour(lit) {
+  setHour(lit, glass = 0) {
     const i = Math.min(1, Math.floor(this.hour)), f = this.hour - i, A = HOURS[i], B = HOURS[i + 1], u = this.u;
     const dim = 1 - 0.6 * this.dim, one = (k) => mix(A[k], B[k], f);
     const three = (uniform, k, s = 1) => uniform.value.set(...A[k].map((v, j) => mix(v, B[k][j], f) * s));
@@ -178,7 +180,7 @@ export class Stage {
     u.uSkyK.value = one("skyK") * dim;
     three(this.final.uniforms.uShadowTint, "shadowTint");
     three(this.final.uniforms.uLightTint, "lightTint");
-    this.exposure = this.final.uniforms.uExposure.value = one("exposure");
+    this.exposure = this.final.uniforms.uExposure.value = one("exposure") * mix(1, one("glass"), glass);
     this.foldMirror(one("mirrorDay") * u.uReveal.value, one("mirrorNight") * dim * mix(0.3, 1, lit));
   }
 
