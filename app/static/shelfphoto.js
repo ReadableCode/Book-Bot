@@ -1,7 +1,9 @@
 /* Shelf photo: photograph one shelf, Claude reads the spines (server side,
    /api/shelf), and the list comes back in shelf order for a check before
    anything is added. Each row carries its own binding radios; "binding for
-   all" sets every row at once so only the exceptions need a tap.
+   all" sets every row at once so only the exceptions need a tap. A wrong
+   match is fixed in a picker sheet: every catalog match as a card, plus a
+   catalog search, and a tap on a card puts that book in the row.
 
    Books go in as work-level editions (new_edition): a spine shows which
    book it is, not which printing, so the catalog's isbn for some other
@@ -393,30 +395,17 @@ function shelfRowHtml(row, i) {
       ${owned ? `<small class="owned">${esc(owned)}</small>` : ""}
       ${lowConf ? `<small class="guess">a guess — spine read as “${esc(read)}”</small>` : ""}</div>`;
   }
-  const alternates = row.candidates && row.candidates.length > 1
-    ? `<select data-pick="${i}" aria-label="other matches">${row.candidates.map((c, k) => `
-        <option value="${k}" ${k === row.pick ? "selected" : ""}>${esc(c.title)}${c.authors && c.authors.length ? ` — ${esc(c.authors[0])}` : ""}</option>`).join("")}
-      </select>`
-    : "";
   const controls = row.added
     ? `<span class="chip ok">${row.existed ? "✓ was already there" : `✓ added ${esc(row.binding)}`}</span>`
     : `<div class="seg">${SHELF_BINDINGS.map((b) => `
         <button type="button" data-binding="${i}:${b}" class="seg-btn ${row.binding === b ? "active" : ""}" ${meta ? "" : "disabled"}>${b}</button>`).join("")}
       </div>`;
-  const canFix = row.candidates !== null && !row.added;
-  // an unmatched row opens straight to the fix-it form
-  const fixOpen = canFix && (row.fixing || !meta);
-  const fix = fixOpen
-    ? `<div class="shelf-fix">
-        ${alternates}
-        <form class="shelf-research" data-research="${i}">
-          <input placeholder="type the title" value="${esc(row.spine.title || "")}" autocapitalize="none">
-          <button class="btn secondary" type="submit">find</button>
-        </form>
-      </div>`
-    : "";
-  const fixToggle = canFix && meta
-    ? `<button type="button" class="link-btn shelf-fix-toggle" data-fix="${i}">${row.fixing ? "done" : "not right?"}</button>`
+  const others = row.candidates ? row.candidates.length - 1 : 0;
+  const pickLabel = meta
+    ? `wrong book?${others > 0 ? ` ${others} other match${others === 1 ? "" : "es"}` : ""}`
+    : "find this book";
+  const pickBtn = row.candidates !== null && !row.added
+    ? `<button type="button" class="btn secondary shelf-pick-btn" data-pick-open="${i}">${pickLabel}</button>`
     : "";
   return `
     <li class="shelf-row ${row.added ? "added" : ""} ${row.include || row.added ? "" : "off"}">
@@ -427,8 +416,7 @@ function shelfRowHtml(row, i) {
       <div class="shelf-main">
         ${body}
         ${row.failed ? `<small class="miss">${esc(row.failed)}</small>` : ""}
-        <div class="shelf-row-controls">${controls}${fixToggle}</div>
-        ${fix}
+        <div class="shelf-row-controls">${controls}${pickBtn}</div>
       </div>
     </li>`;
 }
@@ -451,9 +439,9 @@ $("#shelf-review").addEventListener("click", (ev) => {
   } else if (el.dataset.status) {
     shelfState.status = el.dataset.status;
     shelfRefreshIncludes();
-  } else if (el.dataset.fix !== undefined) {
-    const row = shelfState.rows[el.dataset.fix];
-    row.fixing = !row.fixing;
+  } else if (el.dataset.pickOpen !== undefined) {
+    shelfPickerOpen(Number(el.dataset.pickOpen));
+    return;
   } else if (el.dataset.binding) {
     const [i, b] = el.dataset.binding.split(":");
     const row = shelfState.rows[i];
@@ -473,11 +461,6 @@ $("#shelf-review").addEventListener("change", (ev) => {
     const row = shelfState.rows[el.dataset.include];
     row.include = el.checked;
     row.touched = true;
-  } else if (el.dataset.pick !== undefined) {
-    const row = shelfState.rows[el.dataset.pick];
-    row.pick = Number(el.value);
-    row.touched = false;
-    row.include = shelfAutoInclude(row);
   } else {
     return;
   }
@@ -485,31 +468,142 @@ $("#shelf-review").addEventListener("change", (ev) => {
   renderShelfReview();
 });
 
-$("#shelf-review").addEventListener("submit", async (ev) => {
-  const form = ev.target.closest("[data-research]");
-  if (!form) return;
-  ev.preventDefault();
-  const q = form.querySelector("input").value.trim();
-  if (!q) return;
-  const row = shelfState.rows[form.dataset.research];
-  form.querySelector("button").disabled = true;
+/* The match picker: a sheet for one row. At the top, what Claude read off
+   the spine (and what the spine looks like), so you know which book on the
+   shelf this is. Below, every candidate as a card with its cover, author,
+   year and what you already hold of it; the row's current pick is marked.
+   A catalog search swaps in new cards without touching the row. Nothing
+   changes until a card is tapped: that card becomes the row's book and the
+   row is ticked again. "leave it out" unticks the row. */
+const SHELF_SEARCH_MAX = 10;
+
+let shelfPicker = null; // {i, row, results: null | [...], query, searching}
+
+function shelfPickerOpen(i) {
+  const row = shelfState && shelfState.rows[i];
+  if (!row || row.added) return;
+  const query = [row.spine.title, row.spine.author].filter(Boolean).join(" ");
+  // an unmatched row has nothing to show yet: start with a search
+  shelfPicker = { i, row, results: null, query, searching: false };
+  openSheet(`<div id="shelf-picker"></div>`, () => { shelfPicker = null; });
+  shelfPickerRender();
+  if (!shelfPicked(row) && query) shelfPickerSearch(query);
+}
+
+function shelfPickerCard(c, k, current, row) {
+  const owned = shelfOwnedNote({ ...row, candidates: [c], pick: 0 });
+  const year = c.published_date ? String(c.published_date).slice(0, 4) : "";
+  const sub = [authorsOf(c), year, c.publisher].filter(Boolean).join(" · ");
+  return `
+    <li><button type="button" class="shelf-pick-card ${current ? "current" : ""}" data-pick-card="${k}">
+      ${coverImg(c.cover_url)}
+      <span class="t">
+        <b>${esc(c.title)}${c.subtitle ? `<span class="sub">: ${esc(c.subtitle)}</span>` : ""}</b>
+        ${sub ? `<small>${esc(sub)}</small>` : ""}
+        ${owned ? `<small class="owned">${esc(owned)}</small>` : ""}
+      </span>
+      ${current ? `<span class="chip ok">current</span>` : ""}
+    </button></li>`;
+}
+
+function shelfPickerRender() {
+  const box = $("#shelf-picker");
+  if (!box || !shelfPicker) return;
+  const { row } = shelfPicker;
+  const read = [row.spine.title || "nothing legible", row.spine.author].filter(Boolean).join(" · ");
+  const searched = shelfPicker.results !== null;
+  const list = searched ? shelfPicker.results : row.candidates || [];
+  let cards;
+  if (shelfPicker.searching) cards = `<p class="empty">searching the catalog…</p>`;
+  else if (!list.length) cards = `<p class="empty">${searched ? "nothing found for that, try other words" : "no catalog match for this spine, search below"}</p>`;
+  else {
+    cards = `<ol class="shelf-pick-list">${list.map((c, k) =>
+      shelfPickerCard(c, k, !searched && k === row.pick && Boolean(shelfPicked(row)), row)).join("")}</ol>`;
+  }
+  box.innerHTML = `
+    <div class="sheet-title">book ${shelfPicker.i + 1} on the shelf</div>
+    <div class="sheet-sub">spine read as “${esc(read)}”</div>
+    ${row.spine.spine ? `<div class="sheet-sub2">${esc(row.spine.spine)}</div>` : ""}
+    <form class="shelf-research" id="shelf-pick-search">
+      <input type="search" aria-label="search the catalog" placeholder="title, author or isbn"
+        value="${esc(shelfPicker.query)}" autocapitalize="none" enterkeyhint="search">
+      <button class="btn secondary" type="submit" ${shelfPicker.searching ? "disabled" : ""}>search</button>
+    </form>
+    <div class="result-group-label">${searched ? "search results, tap the right book" : "matches for this spine, tap the right book"}</div>
+    ${cards}
+    <div class="sheet-actions">
+      ${searched && row.candidates && row.candidates.length ? `<button type="button" class="btn secondary" id="shelf-pick-back">back to the spine's matches</button>` : ""}
+      <button type="button" class="btn secondary" id="shelf-pick-skip">leave this book out</button>
+    </div>`;
+}
+
+async function shelfPickerSearch(q) {
+  if (!shelfPicker) return;
+  const picker = shelfPicker;
+  picker.query = q;
+  picker.searching = true;
+  shelfPickerRender();
   try {
     const data = await api(`/api/search?q=${encodeURIComponent(q)}`);
-    if (!data.external.length) { toast("nothing found for that", "err"); return; }
-    row.candidates = data.external.slice(0, 6);
-    row.pick = 0;
-    row.touched = false;
-    row.include = shelfAutoInclude(row);
-    row.failed = "";
-    row.fixing = false;
+    if (shelfPicker !== picker) return; // closed or reopened meanwhile
+    picker.results = data.external.slice(0, SHELF_SEARCH_MAX);
   } catch (err) {
+    if (shelfPicker !== picker) return;
     toast(err.message, "err");
-    return;
   } finally {
-    form.querySelector("button").disabled = false;
+    picker.searching = false;
   }
+  shelfPickerRender();
+}
+
+/* The row the picker opened on, or null once that review is gone (a new
+   photo read or a discard while the sheet was open). */
+function shelfPickerRow() {
+  const { i, row } = shelfPicker;
+  return shelfState && shelfState.rows[i] === row && !row.added ? row : null;
+}
+
+function shelfPickerChoose(k) {
+  const row = shelfPickerRow();
+  if (!row) { closeSheet(); return; }
+  if (shelfPicker.results !== null) {
+    row.candidates = shelfPicker.results;
+  }
+  row.pick = k;
+  row.failed = "";
+  // picking a book by hand says "this one is on my shelf": tick it unless it's a duplicate
+  row.touched = false;
+  row.include = shelfAutoInclude(row);
   shelfSave();
+  closeSheet();
   renderShelfReview();
+}
+
+$("#sheet").addEventListener("submit", (ev) => {
+  if (ev.target.id !== "shelf-pick-search" || !shelfPicker) return;
+  ev.preventDefault();
+  const q = ev.target.querySelector("input").value.trim();
+  if (q) shelfPickerSearch(q);
+});
+
+$("#sheet").addEventListener("click", (ev) => {
+  if (!shelfPicker) return;
+  const el = ev.target.closest("button");
+  if (!el) return;
+  if (el.dataset.pickCard !== undefined) {
+    shelfPickerChoose(Number(el.dataset.pickCard));
+  } else if (el.id === "shelf-pick-back") {
+    shelfPicker.results = null;
+    shelfPickerRender();
+  } else if (el.id === "shelf-pick-skip") {
+    const row = shelfPickerRow();
+    if (!row) { closeSheet(); return; }
+    row.include = false;
+    row.touched = true;
+    shelfSave();
+    closeSheet();
+    renderShelfReview();
+  }
 });
 
 async function shelfAddAll() {

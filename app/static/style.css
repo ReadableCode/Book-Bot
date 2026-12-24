@@ -246,6 +246,9 @@ button.bulk-row { cursor: pointer; }
 .shelf-control .seg { flex: 1 1 auto; }
 .shelf-row-controls .seg { flex: 1 1 12rem; }
 .seg-btn:disabled { opacity: .4; }
+/* add-sheet format picker: the seven formats wrap onto two rows */
+.seg.format-chips { flex-wrap: wrap; border-radius: var(--radius); margin-top: .3rem; }
+.format-chips .seg-btn { flex: 1 1 22%; padding: .55rem .3rem; }
 .shelf-list { list-style: none; display: flex; flex-direction: column; gap: .35rem; }
 .shelf-row {
   display: flex; align-items: flex-start; gap: .55rem;
@@ -265,12 +268,26 @@ button.bulk-row { cursor: pointer; }
 .shelf-main small.guess { color: var(--amber-bright); font-style: italic; }
 .shelf-main .miss { color: var(--dot-red); }
 .shelf-row-controls { display: flex; flex-wrap: wrap; align-items: center; gap: .4rem; margin-top: .4rem; }
-.shelf-fix { margin-top: .4rem; display: flex; flex-direction: column; gap: .4rem; }
-.shelf-fix select { width: 100%; font-size: .74rem; padding: .35rem; }
-.shelf-research { display: flex; gap: .4rem; }
-.shelf-fix-toggle { font-size: .72rem; flex: none; }
-.shelf-research input { flex: 1; min-width: 0; font-size: .78rem; padding: .4rem .5rem; }
-.shelf-research .btn { padding: .4rem .7rem; font-size: .75rem; }
+.shelf-pick-btn { flex: none; padding: .4rem .7rem; font-size: .72rem; }
+/* match picker sheet: one card per catalog match, a tap picks it */
+.shelf-research { display: flex; gap: .4rem; margin-top: .8rem; }
+.shelf-research input { flex: 1; min-width: 0; }
+.shelf-research .btn { padding: .55rem .9rem; font-size: .8rem; }
+.shelf-pick-list { list-style: none; display: flex; flex-direction: column; gap: .4rem; }
+.shelf-pick-card {
+  display: flex; align-items: center; gap: .7rem; width: 100%; text-align: left;
+  padding: .55rem .6rem; font: inherit; color: inherit; cursor: pointer;
+  background: var(--surface-2); border: 1px solid var(--border); border-radius: var(--radius);
+}
+.shelf-pick-card.current { border-color: rgba(220, 180, 92, .55); }
+.shelf-pick-card:active { opacity: .82; }
+.shelf-pick-card .cover, .shelf-pick-card .cover-fallback { width: 44px; height: 66px; flex: none; }
+.shelf-pick-card .t { flex: 1; min-width: 0; }
+.shelf-pick-card .t b { display: block; color: var(--ink); font-weight: 600; font-size: .85rem; line-height: 1.35; }
+.shelf-pick-card .t .sub { font-weight: 400; color: var(--ink-2); }
+.shelf-pick-card small { display: block; color: var(--muted); font-size: .72rem; margin-top: .15rem; }
+.shelf-pick-card small.owned { color: var(--amber-bright); }
+.shelf-pick-card .chip { flex: none; }
 .shelf-add { position: sticky; bottom: .6rem; margin-top: .7rem; box-shadow: 0 6px 18px rgba(0, 0, 0, .45); }
 
 /* shelf photo crop: full screen, the photo fitted, a box with drag handles */

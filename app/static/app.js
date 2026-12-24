@@ -365,7 +365,7 @@ $("#goto-search").addEventListener("click", () => {
 
 // returns true when the sheet opened, so the unified search box knows
 // whether to fall back to a plain search
-async function lookupCode(code, { resumeScannerOnClose = false, quiet = false } = {}) {
+async function lookupCode(code, { resumeScannerOnClose = false, quiet = false, fromSearch = false } = {}) {
   try {
     const data = await api(`/api/lookup?code=${encodeURIComponent(code)}`);
     if (!data.ok) {
@@ -380,7 +380,7 @@ async function lookupCode(code, { resumeScannerOnClose = false, quiet = false } 
       if (resumeScannerOnClose) setTimeout(() => Scanner.resume(), 2200);
       return false;
     }
-    openBookSheet(data.metadata, data.ownership, resumeScannerOnClose ? () => Scanner.resume() : null);
+    openBookSheet(data.metadata, data.ownership, resumeScannerOnClose ? () => Scanner.resume() : null, { fromSearch });
     return true;
   } catch (err) {
     toast(err.message, "err");
@@ -689,6 +689,30 @@ function ownershipBanner(ownership) {
   return `<div class="own-banner none">not in the library or wishlist yet${readLine}</div>`;
 }
 
+/* A format picker as one row of tap targets (one active, tap again to
+   clear), for the add sheets: a dropdown hid the choice behind its
+   current value. */
+function formatChips(id, selected) {
+  return `<div class="seg format-chips" id="${id}">${FORMATS.map((f) => `
+    <button type="button" class="seg-btn ${f === selected ? "active" : ""}" data-fmt="${f}">${f}</button>`).join("")}
+  </div>`;
+}
+
+function bindFormatChips(id) {
+  $(`#${id}`).addEventListener("click", (ev) => {
+    const btn = ev.target.closest("[data-fmt]");
+    if (!btn) return;
+    const on = !btn.classList.contains("active");
+    $(`#${id}`).querySelectorAll("[data-fmt]").forEach((b) => b.classList.remove("active"));
+    btn.classList.toggle("active", on);
+  });
+}
+
+function formatChipsValue(id) {
+  const btn = $(`#${id}`).querySelector("[data-fmt].active");
+  return btn ? btn.dataset.fmt : "";
+}
+
 function formatSelect(id, selected) {
   const opts = [`<option value="">format — unknown</option>`]
     .concat(FORMATS.map((f) => `<option value="${f}" ${f === selected ? "selected" : ""}>${f}</option>`));
@@ -823,7 +847,7 @@ function bindStatusSwitcher(bookId, current) {
 // files it as a sibling edition of the same work
 function bindAddEdition(prefix, meta) {
   const add = (status) => async () => {
-    const fmt = $(`#${prefix}-format`).value;
+    const fmt = formatChipsValue(`${prefix}-format`);
     if (!fmt) { toast("pick the new edition's format first", "err"); return; }
     try {
       const res = await api("/api/books", {
@@ -836,12 +860,20 @@ function bindAddEdition(prefix, meta) {
       closeSheet();
     } catch (err) { toast(err.message, "err"); }
   };
+  bindFormatChips(`${prefix}-format`);
   $(`#${prefix}-library`).addEventListener("click", add("library"));
   $(`#${prefix}-digital`).addEventListener("click", add("digital"));
   $(`#${prefix}-wishlist`).addEventListener("click", add("wishlist"));
 }
 
-function openBookSheet(meta, ownership, onClose) {
+/* fromSearch: the book was picked from search results, not scanned. Its
+   isbn is one printing of the book, not necessarily the copy in hand, so
+   a binding other than that printing's goes in as its own edition of the
+   work (new_edition, the way shelf photos add), rather than landing on the
+   isbn's edition in whatever format the catalog already gave it. */
+const PHYSICAL_FORMATS = ["hardcover", "paperback", "mass market", "special edition"];
+
+function openBookSheet(meta, ownership, onClose, { fromSearch = false } = {}) {
   const exact = ownership.exact;
   let actions;
   if (exact) {
@@ -851,8 +883,8 @@ function openBookSheet(meta, ownership, onClose) {
         <button class="btn secondary" id="sheet-copy">+ another copy</button>
         <button class="btn danger" id="sheet-delete">remove</button>
       </div>
-      <label class="field"><span>own a different edition too? pick its format</span>
-        ${formatSelect("sheet-new-format", "")}</label>
+      <div class="field"><span>own a different edition too? pick its format</span>
+        ${formatChips("sheet-new-format", "")}</div>
       <div class="btnrow">
         <button class="btn secondary" id="sheet-new-library">+ library</button>
         <button class="btn secondary" id="sheet-new-digital">+ digital</button>
@@ -860,7 +892,8 @@ function openBookSheet(meta, ownership, onClose) {
       </div>`;
   } else {
     actions = `
-      <label class="field"><span>edition format</span>${formatSelect("sheet-format", meta.format)}</label>
+      <div class="field"><span>${fromSearch ? "which binding is yours?" : "edition format"}</span>
+        ${formatChips("sheet-format", fromSearch ? "" : meta.format)}</div>
       <div class="btnrow">
         <button class="btn primary" id="sheet-add-library">+ library</button>
         <button class="btn secondary" id="sheet-add-digital">+ digital</button>
@@ -891,10 +924,13 @@ function openBookSheet(meta, ownership, onClose) {
   } else {
     const add = (status) => async () => {
       try {
-        const fmt = $("#sheet-format").value || null;
+        const fmt = formatChipsValue("sheet-format") || null;
+        const newEdition = fromSearch && PHYSICAL_FORMATS.includes(fmt) && fmt !== meta.format;
         const res = await api("/api/books", {
           method: "POST",
-          body: JSON.stringify({ status, metadata: meta, format: fmt, library_id: targetLibraryId() }),
+          body: JSON.stringify({
+            status, metadata: meta, format: fmt, new_edition: newEdition, library_id: targetLibraryId(),
+          }),
         });
         toast(res.existed ? `already saved — now ${HOLD_PHRASES[status]}` : `added — ${HOLD_PHRASES[status]} ✓`, "ok");
         refreshStats();
@@ -902,6 +938,7 @@ function openBookSheet(meta, ownership, onClose) {
         closeSheet();
       } catch (err) { toast(err.message, "err"); }
     };
+    bindFormatChips("sheet-format");
     $("#sheet-add-library").addEventListener("click", add("library"));
     $("#sheet-add-digital").addEventListener("click", add("digital"));
     $("#sheet-add-wishlist").addEventListener("click", add("wishlist"));
@@ -1220,14 +1257,14 @@ function bindCards(box, data) {
         const meta = data.external[Number(card.dataset.id)];
         if (meta.isbn13) {
           // full lookup gives authoritative ownership + open library work link
-          await lookupCode(meta.isbn13, {});
+          await lookupCode(meta.isbn13, { fromSearch: true });
         } else {
           openBookSheet(meta, {
             exact: null,
             related: (meta.owned_editions || []).map((e) => ({ ...e })),
             work: null,
             read_state: meta.read_state || null,
-          });
+          }, null, { fromSearch: true });
         }
       }
     });
