@@ -104,7 +104,8 @@ def normalize_genre(tags: list[str] | None) -> str | None:
     comes first in the rules wins. Who a book is for beats what it is about
     when a good share of the tags say so: a children's fantasy is a
     children's book, a classic with one school edition is not. Libraries
-    call young adult books juvenile too, so young adult goes first. A novel's subjects ("History", "Art") don't
+    call young adult books juvenile too, so a few young adult tags
+    settle which of the two it is. A novel's subjects ("History", "Art") don't
     make it nonfiction. Falls back to plain fiction/nonfiction, else None
     (= this catalog doesn't know)."""
     tags = [str(t) for t in tags or [] if t]
@@ -116,7 +117,7 @@ def normalize_genre(tags: list[str] | None) -> str | None:
         votes = [g for g in votes if g in _FICTION] or votes
     adults, children = votes.count("young adult"), votes.count("children's")
     if max(adults, children) >= 2 and adults + children >= len(votes) / 4:
-        return "young adult" if adults >= 2 else "children's"
+        return "young adult" if adults * 5 >= children else "children's"
     if votes:
         return max((genre for _, genre in _GENRE_RULES), key=lambda g: (votes.count(g), g == "classics"))
     return "nonfiction" if nonfiction else "fiction" if fiction else None
@@ -541,7 +542,10 @@ def google_printings(edition: dict) -> list[dict]:
     items = _ask(GOOGLE_VOLUMES_URL, {
         "q": f'intitle:"{title}"' + (f' inauthor:"{author}"' if author else ""), "maxResults": 20, **_google_key(),
     }, _google_auth_headers()).get("items") or []
-    same = [i for i in items if _title_words(title) in map(_title_words, _title_parts(i["volumeInfo"].get("title")))]
+    def names_it(found: str | None) -> bool:
+        return _title_words(title) in map(_title_words, [found or "", *_title_parts(found)])
+
+    same = [i for i in items if names_it(i["volumeInfo"].get("title"))]
     return sorted(same, key=lambda i: i["volumeInfo"].get("language") != "en")
 
 
@@ -565,7 +569,9 @@ def find_genre(edition: dict, records: list[dict], printings) -> str:
     Open Library's readers tag nearly every book. Where they haven't, Google
     Books' full record has the publisher's own categories; the short ones in
     its search results mostly just say "Fiction"."""
-    guesses = [normalize_genre(r.get("subject")) for r in records]
+    title = story_title(edition["title"])
+    exact = [r for r in records if _title_words(r.get("title") or "") in (_title_words(title), _title_words(title.split(":")[0]))]
+    guesses = [normalize_genre(r.get("subject")) for r in exact or records]
     best = next((g for g in guesses if g and g not in VAGUE_GENRES), None)
     if best:
         return best
@@ -585,7 +591,7 @@ _COUNT = {word: n for n, words in enumerate((
     "eight eighth", "nine ninth", "ten tenth"), 1) for word in words.split()}
 # "Fae Tales Book 2", "Fae Tales #2", "Fae Tales, 2"
 _NUMBERED_SERIES = re.compile(r"^(.+?)[\s,;:(-]*(?:#|\bbook |,)\s*([12]?\d(?:\.\d+)?|" + "|".join(_COUNT) + r")\)?$", re.I)
-_NAMED_SERIES = re.compile(r"^(.+) (series|trilogy|quartet|quintet|saga|duology)$", re.I)
+_NAMED_SERIES = re.compile(r"^\S+( \S+){0,5} (series|trilogy|quartet|quintet|saga|duology)$", re.I)
 # the part of a title that is only a number: "(3)", "T2" and "Tome 2" in France, "Tom 2" in Poland
 _JUST_A_NUMBER = re.compile(r"(?:(?:book|vol|volume|tome?|band) ?|t|#)(\d{1,2})\b|(\d{1,2})$", re.I)
 # "the third novel in the Fae Tales series": the name is the capitalised words
@@ -595,7 +601,7 @@ _BLURB_SERIES = re.compile(
 # a publisher's numbered list is not a story told over several books, and a
 # reading order mixes several series
 _NOT_A_SERIES = re.compile(r"\b(classics?|library|editions?|press|books|penguin|puffin|signet|scholastic|vintage|"
-                           r"collection|readers?|literature|paperbacks?|large print|graphic|reading order|bestselling)\b", re.I)
+                           r"collection|readers?|literature|paperbacks?|large print|graphic|reading order|bestselling|original|netflix)\b", re.I)
 
 
 def _numbered_series(text: str) -> tuple[str, float] | None:
@@ -660,19 +666,27 @@ def find_series(edition: dict, records: list[dict], printings) -> tuple[str, flo
                 return [_numbered_series(name) or (name, float(number[0]) if number else None)]
         return []
 
+    entries = functools.cache(lambda: _ask(
+        f"{OPENLIBRARY_BASE}{records[0]['key']}/editions.json", {"limit": 100}).get("entries") or [] if records else [])
+
+    def listed(printings_of_it):
+        return [part.strip() for e in printings_of_it for text in e.get("series") or [] for part in str(text).split(";")]
+
     def of_the_editions():
-        if not records:
-            return []
-        entries = _ask(f"{OPENLIBRARY_BASE}{records[0]['key']}/editions.json", {"limit": 100}).get("entries") or []
-        listed = [part.strip() for e in entries for text in e.get("series") or [] for part in str(text).split(";")]
-        # a bare name could be anything, unless most printings carry it
-        often = [t for t in listed if listed.count(t) >= max(3, len(listed) / 2)]
-        # translated titles have a name of their own for the series
-        entries = [e for e in entries if {"key": "/languages/eng"} in (e.get("languages") or [{"key": "/languages/eng"}])]
-        texts = listed + [e.get("subtitle") or "" for e in entries]
+        english = [e for e in entries() if {"key": "/languages/eng"} in (e.get("languages") or [{"key": "/languages/eng"}])]
+        texts = listed(english) + [e.get("subtitle") or "" for e in english]
+        # a bare name could be anything, unless most printings carry it or
+        # another one numbers it
+        every = listed(entries())
+        numbered = {series_key(n[0]) for text in every if (n := _numbered_series(text))}
+        often = [t for t in listed(english) if every.count(t) >= max(3, len(every) / 2) or series_key(t) in numbered]
         return ([n for text in texts if (n := _numbered_series(text))]
-                + [n for e in entries for t in (e.get("title"), e.get("full_title")) for n in _series_in_title(t, title)]
+                + [n for e in english for t in (e.get("title"), e.get("full_title")) for n in _series_in_title(t, title)]
                 + [(t, None) for t in texts if (t in often or _NAMED_SERIES.match(t)) and not _NOT_A_SERIES.search(t)])
+
+    def of_the_translations():
+        # they have a name of their own for the series, so only a number for the name already found
+        return [n for text in listed(entries()) if (n := _numbered_series(text))] if series else []
 
     def of_the_printings():
         infos = [i["volumeInfo"] for i in printings()]
@@ -683,7 +697,7 @@ def find_series(edition: dict, records: list[dict], printings) -> tuple[str, flo
                 + [n for text in [edition.get("description"), *(i.get("description") for i in infos)] for n in _series_in_blurb(text)])
 
     series = ""
-    for source in (of_the_title, of_the_records, of_the_editions, of_the_printings):
+    for source in (of_the_title, of_the_records, of_the_editions, of_the_translations, of_the_printings):
         named = source()
         if named and not series:
             keys = [series_key(name) for name, _ in named]
@@ -695,32 +709,38 @@ def find_series(edition: dict, records: list[dict], printings) -> tuple[str, flo
 
 
 def search_openlibrary(query: str, limit: int = 12) -> list[dict]:
-    """Work-level search on Open Library — the fallback when Google Books
-    is rate-limited. Results have no specific ISBN (they represent the
-    story, not one edition), which is fine: work grouping still applies."""
+    """Search on Open Library, the fallback when Google Books is
+    rate-limited. A work goes by its original title there, so each one is
+    shown as the English edition Open Library picks, if it has one."""
     data = _ol_get(OPENLIBRARY_SEARCH_URL, {
         "q": query,
         "limit": limit,
-        "fields": "key,title,author_name,first_publish_year,cover_i,publisher",
+        "lang": "en",
+        "fields": "key,title,author_name,first_publish_year,cover_i,publisher,editions,editions.title,"
+                  "editions.language,editions.isbn,editions.cover_i,editions.publisher,editions.publish_date",
     })
     results = []
     for doc in data.get("docs") or []:
-        title = doc.get("title")
+        edition = next(iter((doc.get("editions") or {}).get("docs") or []), {})
+        if "eng" not in (edition.get("language") or []):
+            edition = {}
+        title = edition.get("title") or doc.get("title")
         if not title:
             continue
         authors = doc.get("author_name") or []
-        cover_i = doc.get("cover_i")
+        cover_i = edition.get("cover_i") or doc.get("cover_i")
+        isbn13 = next((i for i in edition.get("isbn") or [] if _isbn13_valid(i)), None)
         results.append({
-            "isbn13": None,
-            "isbn10": None,
+            "isbn13": isbn13,
+            "isbn10": isbn13 and isbn13_to_isbn10(isbn13),
             "title": title,
             "subtitle": None,
             "authors": authors,
-            "publisher": (doc.get("publisher") or [None])[0],
-            "published_date": str(doc.get("first_publish_year") or "") or None,
+            "publisher": (edition.get("publisher") or doc.get("publisher") or [None])[0],
+            "published_date": (edition.get("publish_date") or [None])[0] or str(doc.get("first_publish_year") or "") or None,
             "description": None,
             "page_count": None,
-            "language": None,
+            "language": "en" if edition else None,
             "google_volume_id": None,
             "cover_url": f"https://covers.openlibrary.org/b/id/{cover_i}-M.jpg" if cover_i else None,
             "ol_edition_key": None,

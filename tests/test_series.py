@@ -148,6 +148,7 @@ class Catalog:
             answer = {"entries": self.editions} if url.endswith("/editions.json") else {"docs": self.docs}
 
         class Response:
+            status_code = 200
             raise_for_status = staticmethod(lambda: None)
             json = staticmethod(lambda: answer)
 
@@ -183,6 +184,8 @@ def test_the_record_that_knows_the_series_wins(monkeypatch):
     ({"title": "Lone Book", "subtitle": "Fae Tales Book Three"}, ("Fae Tales", 3)),
     ({"series": ["The Fae quartet series"]}, ("The Fae quartet series", None)),
     ({"series": ["Penguin Classics #12", "Some List"]}, ("", None)),
+    ({"subtitle": "Now a Netflix Original Series"}, ("", None)),
+    ({"subtitle": "The Highs and Lows of the Fae Saga"}, ("", None)),
     ({"title": "Lone Book: Fae Edition, 12", "subtitle": "8.5 x 11"}, ("", None)),
 ])
 def test_what_an_edition_says_about_its_series(monkeypatch, edition, series):
@@ -198,6 +201,16 @@ def test_a_bare_series_name_counts_when_most_printings_carry_it(monkeypatch):
     assert series_of("Lone Book") == ("", None)
 
 
+def test_a_translated_series_name_is_no_use_but_its_number_can_be(monkeypatch):
+    docs = [{"key": "/works/OL1W", "title": "Lone Book"}]
+    italian = {"languages": [{"key": "/languages/ita"}]}
+    Catalog(monkeypatch, docs, [{"series": ["Fiabe, 3"], **italian}])
+    assert series_of("Lone Book") == ("", None)
+    for name in ("The Fae Tales Trilogy", "Fae Tales"):
+        Catalog(monkeypatch, docs, [{"series": [name]}, {"series": ["Fae Tales, 3"], **italian}])
+        assert series_of("Lone Book") == (name, 3)
+
+
 def test_google_fills_in_the_series_and_its_number(monkeypatch):
     blurb = {"title": "Lone Book", "description": "<b>The third novel in the Fae Tales series</b>, a bestseller."}
     Catalog(monkeypatch, volumes=[blurb])
@@ -207,6 +220,8 @@ def test_google_fills_in_the_series_and_its_number(monkeypatch):
         {"title": "Lone Book", "description": "The next book in the Fae Tales series."},
         {"title": "Fae Tales - T3 - Lone Book (edition francaise)", "language": "fr"}])
     assert series_of("Lone Book") == ("Fae Tales", 3)
+    Catalog(monkeypatch, volumes=[{"title": "Fae Tales: Lone - Book", "description": "The third book in the Fae Tales series."}])
+    assert series_of("Fae Tales: Lone - Book") == ("Fae Tales", 3)
     Catalog(monkeypatch, volumes=[{"title": "Lone Book. Fiabe saga", "language": "it"}])
     assert series_of("Lone Book") == ("", None)
 
@@ -226,8 +241,10 @@ def test_an_unreachable_catalog_is_not_an_answer(monkeypatch):
     (["Fiction, historical, general", "Fiction, historical", "History"], "historical fiction"),
     # who it is for beats what it is about, when enough tags say so
     (["Fantasy", "Magic", "Wizards", "Juvenile fiction", "Children's stories"], "children's"),
-    (["Juvenile fiction", "Children's fiction", "Young adult fiction", "Young adult works"], "young adult"),
+    (["Juvenile fiction", "Children's fiction", "Fantasy", "Young adult fiction"], "young adult"),
     (["Horror", "Horror tales", "Ghost stories", "Vampires", "Juvenile fiction"], "horror"),
+    (["Juvenile fiction", "Juvenile works", "Children's fiction", "Children's stories", "Children's books",
+      "Juvenile audience", "Young adult fiction"], "children's"),
     # what happens in a novel is not its genre
     (["Fiction", "Missing children", "Teenage girls", "Time travel", "History", "Thrillers"], "thriller"),
     (["Literary", "Fiction, fantasy", "Classic Literature"], "classics"),
@@ -249,12 +266,26 @@ def test_google_is_asked_for_a_genre_only_when_open_library_has_none(monkeypatch
     assert not [url for url in catalog.asked if "googleapis" in url]
     Catalog(monkeypatch, [{**doc, "subject": ["Fiction"]}], volumes=[{"title": "Lone Book"}], categories=categories)
     assert look_up("Lone Book", series="") == {"genre": "romance"}
+    # another book by the same author that a search brings up has no say
+    Catalog(monkeypatch, [{**doc, "title": "Lone Book Two", "subject": ["Horror"]}, {**doc, "subject": ["Fiction"]}],
+            volumes=[{"title": "Lone Book"}], categories=categories)
+    assert look_up("Lone Book", series="") == {"genre": "romance"}
     # without an account Google never answers, so Open Library's word stands
     catalog = Catalog(monkeypatch, [{**doc, "subject": ["Fiction"]}], categories=categories)
     monkeypatch.setattr(metadata.config, "GOOGLE_BOOKS_API_KEY", None)
     monkeypatch.setattr(metadata.config, "GOOGLE_SERVICE_ACCOUNT_INFO", None)
     assert look_up("Lone Book", series="", google_volume_id="g1") == {"genre": "fiction"}
     assert not [url for url in catalog.asked if "googleapis" in url]
+
+
+def test_open_library_search_shows_the_english_edition(monkeypatch):
+    work = {"key": "/works/OL1W", "title": "Le Livre Seul", "author_name": ["A. Author"], "first_publish_year": 1995}
+    english = {"title": "Lone Book", "language": ["eng"], "isbn": ["0306406152", "9780306406157"], "publish_date": ["2022"]}
+    Catalog(monkeypatch, [{**work, "editions": {"docs": [english]}},
+                          {**work, "editions": {"docs": [{**english, "language": ["fre"], "title": "Le Livre"}]}}, work])
+    found = metadata.search_openlibrary("lone book")
+    assert [(b["title"], b["isbn13"], b["published_date"]) for b in found] == [
+        ("Lone Book", "9780306406157", "2022"), ("Le Livre Seul", None, "1995"), ("Le Livre Seul", None, "1995")]
 
 
 # --------------------------------------------------------------------------
