@@ -3,8 +3,8 @@
    fluidly between groupings. The primary renderer is the WebGL world in
    shelf3d.js; this implementation is used only when WebGL is unavailable
    (shelf3d.js picks one and owns window.Shelf plus the mode buttons).
-   Loads after app.js and reuses its globals (api, esc, authorsOf,
-   openEditionSheet). */
+   Loads after app.js and shelfdata.js and reuses their globals (api, esc,
+   authorsOf, openEditionSheet, groupBooks, enrichBooks). */
 
 (() => {
   "use strict";
@@ -12,8 +12,6 @@
   if (window.gsap && window.Flip) gsap.registerPlugin(Flip);
 
   /* ---------- config ---------- */
-
-  const FORMAT_ORDER = ["hardcover", "paperback", "mass market", "special edition", "ebook", "audiobook", "other", "unknown"];
 
   // muted book-cloth colors that sit comfortably on the navy background
   const PALETTE = [
@@ -29,16 +27,11 @@
     "#71543e", // leather
   ];
 
-  const ENRICH_ROUNDS = 6;   // max backfill calls per visit
-  const ENRICH_BATCH = 12;
-
   /* ---------- state ---------- */
 
   let books = null;          // cached library items (null until first load)
   let mode = "genre";
   let loading = false;
-  let enriching = false;
-  let enrichDone = false;
   let firstRender = true;
   let activeFlip = null;
   let lastPerRow = 0;
@@ -158,58 +151,6 @@
     return el;
   }
 
-  /* ---------- grouping ---------- */
-
-  function surnameOf(item) {
-    const first = authorsOf(item).split(",")[0].trim();
-    if (!first) return "~"; // sorts after real names
-    const parts = first.split(/\s+/);
-    return parts[parts.length - 1].toLowerCase();
-  }
-
-  const byTitle = (a, b) =>
-    (a.title || "").toLowerCase().localeCompare((b.title || "").toLowerCase());
-  const byAuthorTitle = (a, b) => surnameOf(a).localeCompare(surnameOf(b)) || byTitle(a, b);
-  const byDateTitle = (a, b) =>
-    (a.published_date || "9999").localeCompare(b.published_date || "9999") || byTitle(a, b);
-
-  const fmtRank = (key) => {
-    const i = FORMAT_ORDER.indexOf(key);
-    return i === -1 ? FORMAT_ORDER.length : i;
-  };
-
-  // -> [{key, items}] in display order, items sorted for the mode
-  function computeGroups() {
-    const map = new Map();
-    for (const b of books) {
-      let key;
-      if (mode === "genre") key = (b.genre || "").trim().toLowerCase() || "uncategorized";
-      else if (mode === "format") key = b.format || "unknown";
-      else key = authorsOf(b).split(",")[0].trim() || "unknown author";
-      if (!map.has(key)) map.set(key, []);
-      map.get(key).push(b);
-    }
-    const groups = [...map.entries()].map(([key, items]) => ({ key, items }));
-
-    if (mode === "genre") {
-      groups.forEach((g) => g.items.sort(byAuthorTitle));
-      groups.sort((a, b) => {
-        const ua = a.key === "uncategorized", ub = b.key === "uncategorized";
-        if (ua !== ub) return ua ? 1 : -1; // uncategorized shelved last
-        return b.items.length - a.items.length || a.key.localeCompare(b.key);
-      });
-    } else if (mode === "format") {
-      groups.forEach((g) => g.items.sort(byAuthorTitle));
-      groups.sort((a, b) => fmtRank(a.key) - fmtRank(b.key));
-    } else {
-      groups.forEach((g) => g.items.sort(byDateTitle));
-      groups.sort((a, b) =>
-        surnameOf(a.items[0]).localeCompare(surnameOf(b.items[0])) ||
-        a.key.toLowerCase().localeCompare(b.key.toLowerCase()));
-    }
-    return groups;
-  }
-
   /* ---------- layout ---------- */
 
   // how many books fit per shelf row at the current viewport width
@@ -230,7 +171,7 @@
   // new slot; the nodes themselves persist (see nodeFor)
   function build() {
     lastPerRow = booksPerRow();
-    const groups = computeGroups();
+    const groups = groupBooks(books, mode);
     caseEl.textContent = "";
     const frag = document.createDocumentFragment();
 
@@ -264,7 +205,7 @@
   /* ---------- animation ---------- */
 
   function cascade() {
-    gsap.from("#bookcase .book3d", {
+    activeFlip = gsap.from("#bookcase .book3d", {   // a regroup finishes it first
       y: -10, opacity: 0, duration: 0.4, ease: "power2.out",
       stagger: { amount: 0.4 },
       clearProps: "transform,opacity",
@@ -307,38 +248,11 @@
     firstRender = false;
   }
 
-  /* ---------- genre enrichment ---------- */
-
-  // background backfill: ask the server to classify a few books per round,
-  // fold the answers into the cache, and let them visibly migrate shelves
-  async function enrichGenres() {
-    if (enriching || enrichDone || !books || !books.length) return;
-    enriching = true;
-    try {
-      for (let round = 0; round < ENRICH_ROUNDS; round++) {
-        const res = await api("/api/enrich/genres", {
-          method: "POST",
-          body: JSON.stringify({ limit: ENRICH_BATCH }),
-        });
-        const updated = res.updated || [];
-        if (updated.length) {
-          const genreById = new Map(updated.map((u) => [u.id, u.genre]));
-          for (const b of books) if (genreById.has(b.id)) b.genre = genreById.get(b.id);
-          if (mode === "genre" && viewVisible()) regroup(true);
-        }
-        if (!res.remaining) { enrichDone = true; break; }
-      }
-    } catch {
-      enrichDone = true; // best effort — don't hammer a failing endpoint
-    }
-    enriching = false;
-  }
-
   /* ---------- entry / events ---------- */
 
   // grouping-relevant fingerprint: refresh only re-renders when it changes
   const sigOf = (list) =>
-    list.map((b) => `${b.id}:${b.genre ?? ""}:${b.format ?? ""}`).sort().join("|");
+    list.map((b) => `${b.id}:${b.genre ?? ""}:${b.series_key ?? ""}:${b.series_position ?? ""}:${b.format ?? ""}`).sort().join("|");
 
   let pendingEnter = false;
 
@@ -372,7 +286,7 @@
     } else {
       books = fresh;
     }
-    enrichGenres();
+    enrichBooks(() => books, () => { if (viewVisible()) regroup(true); });
   }
 
   function setMode(m) {

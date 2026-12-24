@@ -549,6 +549,9 @@ button.bulk-row { cursor: pointer; }
 
 .copies-row { display: flex; align-items: center; gap: .8rem; }
 .copies-row .btn { padding: .35rem .9rem; }
+.series-row { display: flex; gap: .6rem; }
+.series-row #edit-series { flex: 1; min-width: 0; }
+.series-row #edit-series-position { flex: none; width: 5rem; }
 #copies-count { min-width: 2ch; text-align: center; color: var(--ink); }
 
 /* ---------- toast ---------- */

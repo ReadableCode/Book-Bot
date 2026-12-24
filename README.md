@@ -36,7 +36,9 @@ catalog plus per-library and per-user layers:
 
 - **works**: the story itself, grouped by the Open Library *work key*
   (which links all editions of a book), with a normalized title+author key
-  as fallback when Open Library doesn't know the edition. Shared catalog.
+  as fallback when Open Library doesn't know the edition. A subtitle like
+  "A Novel" is left out of that key; "Series: Volume" is kept whole, since
+  two volumes are two books. Shared catalog.
 - **editions**: one row per ISBN, pure catalog metadata (title, format,
   cover, ...). Also shared.
 - **libraries / library_books**: who owns what. A library is a shelf that
@@ -132,7 +134,10 @@ row matched by 6.
   Books and Open Library, merged. Google Books requests authenticate with
   a service account (`GOOGLE_SERVICE_ACCOUNT` JSON, optional
   `GOOGLE_BOOKS_API_KEY`), because anonymous Books API calls are
-  quota-blocked.
+  quota-blocked. Genres and series are looked up in the background, a few
+  books per visit to the shelves: Open Library's reader tags vote on the
+  genre and its records name the series, and Google's full records and other
+  printings fill in what it lacks.
 - **data**: the shared `apps` Postgres via **PostgREST** (identical
   pattern to load-log: `book_bot` schema, `book_bot_user` role, JWT bearer
   tokens). Logins are verified in-process by the
@@ -149,12 +154,13 @@ row matched by 6.
 - **shelves**: the shelves tab renders a real-time 3D alcove
   (`app/static/alcove`, vendored Three.js). Every book on the shelves is one
   in the library, and books fly to new places when regrouped by genre, type,
-  author or read. Tapping one brings it to hand beside its sheet, and
-  tapping a window or the rose steps up to it. The wishlist and reading log
-  lie on the two tables; tapping either opens its list to add books, and to
-  remove them from the wishlist. The corner buttons change the light and go
-  full screen (`f` on a keyboard). Covers from catalogs without CORS come
-  through `/api/cover`. The room's light is baked ahead of time by
+  author or read. A series stands together in its own order and under one
+  genre, and a book's sheet has the fields to correct them. Tapping one brings it to hand beside its
+  sheet, and tapping a window or the rose steps up to it. The wishlist and
+  reading log lie on the two tables; tapping either opens its list to add
+  books, and to remove them from the wishlist. The corner buttons change the
+  light and go full screen (`f` on a keyboard). Covers from catalogs without
+  CORS come through `/api/cover`. The room's light is baked ahead of time by
   `tools/alcove/build.py` (Blender's renderer, run on a workstation, output
   committed), so a page draws morning, dusk and candlelight without
   computing any lighting. Falls back to a CSS bookcase without WebGL 2.

@@ -67,12 +67,19 @@ CREATE TABLE IF NOT EXISTS book_bot.editions (
     page_count       integer,
     language         text,
     genre            text,
+    series           text,
+    series_position  numeric,
     added_at         timestamptz NOT NULL DEFAULT now()
 );
 
 -- added after initial deploys — picks the column up on databases created
 -- before genre existed (no-op on fresh ones).
 ALTER TABLE book_bot.editions ADD COLUMN IF NOT EXISTS genre text;
+
+-- the series a book belongs to and its number in it. As with genre, NULL
+-- means nobody has looked yet and '' means it stands alone.
+ALTER TABLE book_bot.editions ADD COLUMN IF NOT EXISTS series text;
+ALTER TABLE book_bot.editions ADD COLUMN IF NOT EXISTS series_position numeric;
 
 CREATE INDEX IF NOT EXISTS idx_book_bot_editions_work ON book_bot.editions(work_id);
 

@@ -12,8 +12,11 @@ together; each user additionally has private per-work read states
 
 import asyncio
 import base64
+import difflib
 import json
+import logging
 import os
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, HTTPException, Request
@@ -36,6 +39,8 @@ async def _lifespan(app):
     bootstrap.run()
     yield
 
+
+log = logging.getLogger("bookbot")
 
 app = FastAPI(title="book-bot", docs_url=None, redoc_url=None, lifespan=_lifespan)
 
@@ -104,9 +109,11 @@ class UpdateBookBody(BaseModel):
     format: str | None = None
     copies: int | None = None
     genre: str | None = None
+    series: str | None = None  # '' takes the book out of its series
+    series_position: float | None = None  # goes with series
 
 
-class EnrichGenresBody(BaseModel):
+class EnrichBody(BaseModel):
     limit: int = 12
 
 
@@ -295,17 +302,25 @@ def api_add_member(library_id: str, body: MemberBody, auth: AuthContext = Depend
 # work resolution + ownership
 # --------------------------------------------------------------------------
 
-def _resolve_work(auth: AuthContext, meta: dict) -> dict:
-    """Find the work this edition belongs to, or create it.
-
-    Match order: Open Library work key (authoritative), then normalized
-    title+author (catches editions OL doesn't link). Backfills the OL key
-    and a cover onto matched works so future scans and the read-history
-    view get richer over time.
-    """
+def _find_work(auth: AuthContext, meta: dict) -> dict | None:
+    """The work a book's metadata belongs to, by Open Library work key
+    (authoritative), then by normalized title and author (catches editions OL
+    doesn't link). A key OL shares between volumes of a series is dropped."""
     store = get_store()
     nkey = meta.get("norm_key") or metadata.norm_key(meta.get("title", ""), meta.get("authors"))
     work = store.find_work(auth.token, meta.get("ol_work_key"), nkey)
+    if work and metadata.other_volume(work["title"], meta.get("title")):
+        meta["ol_work_key"] = None
+        work = store.find_work(auth.token, None, nkey)
+    return work
+
+
+def _resolve_work(auth: AuthContext, meta: dict) -> dict:
+    """Find the work this edition belongs to, or create it. Backfills the OL
+    key and a cover onto matched works so future scans and the read-history
+    view get richer over time."""
+    store = get_store()
+    work = _find_work(auth, meta)
     if work:
         backfill = {}
         if meta.get("ol_work_key") and not work.get("ol_work_key"):
@@ -319,20 +334,41 @@ def _resolve_work(auth: AuthContext, meta: dict) -> dict:
     return store.create_work(auth.token, {
         "id": new_id(),
         "ol_work_key": meta.get("ol_work_key"),
-        "norm_key": nkey,
-        "title": (meta.get("title") or "").split(":")[0].strip() or "unknown",
+        "norm_key": meta.get("norm_key") or metadata.norm_key(meta.get("title", ""), meta.get("authors")),
+        "title": metadata.story_title(meta.get("title")) or "unknown",
         "authors": ", ".join(meta.get("authors") or []),
         "cover_url": meta.get("cover_url"),
         "created_at": now_iso(),
     })
 
 
-def _flatten_book(holding: dict) -> dict:
+def _series_genres(holdings: list[dict]) -> dict[str, str]:
+    """The one genre each series is shelved under, by series key.
+
+    Catalogs call one book of a series plain "fiction" and the next "science
+    fiction", which would scatter it over the room. So its books vote, and a
+    vague word only counts when none of them has a better one. In a tie the
+    book that has been here longest decides, so a new one changes nothing."""
+    votes: dict[str, dict] = {}
+    for holding in sorted(holdings, key=lambda h: h["added_at"]):
+        edition = holding.get("edition") or {}
+        if key := metadata.series_key(edition.get("series")):
+            votes.setdefault(key, {})[edition["id"]] = edition.get("genre") or ""
+    genres = {}
+    for key, by_edition in votes.items():
+        given = [g for g in by_edition.values() if g]
+        given = [g for g in given if g not in metadata.VAGUE_GENRES] or given or [""]
+        genres[key] = max(given, key=given.count)
+    return genres
+
+
+def _flatten_book(holding: dict, series_genres: dict[str, str] | None = None) -> dict:
     """Merge a library_books row with its embedded edition into the flat
     shape the frontend renders. Holding fields win the name collisions
-    (id, added_at)."""
+    (id, added_at), and a series' genre wins over the edition's own."""
     edition = holding.get("edition") or {}
-    flat = {**edition}
+    flat = {**edition, "series_key": metadata.series_key(edition.get("series"))}
+    flat["genre"] = (series_genres or {}).get(flat["series_key"], flat.get("genre"))
     for key in ("id", "library_id", "edition_id", "status", "notes", "copies",
                 "added_at", "status_changed_at"):
         if key in holding:
@@ -360,8 +396,7 @@ def _ownership(auth: AuthContext, meta: dict, edition=None, work=None, exclude_h
         if edition:
             work = store.get_work(auth.token, edition["work_id"])
         else:
-            nkey = meta.get("norm_key") or metadata.norm_key(meta.get("title", ""), meta.get("authors"))
-            work = store.find_work(auth.token, meta.get("ol_work_key"), nkey)
+            work = _find_work(auth, meta)
 
     exact, related = None, []
     if work:
@@ -515,7 +550,9 @@ def _annotate_external(auth: AuthContext, external: list[dict]) -> None:
     read_by_work = {str(s["work_id"]): s for s in
                     store.read_states_for_works(auth.token, auth.user_id, [w["id"] for w in works])}
     for m in external:
-        work = works_by_ol.get(m.get("ol_work_key")) or works_by_nkey.get(m.get("norm_key"))
+        work = works_by_ol.get(m.get("ol_work_key"))
+        if not work or metadata.other_volume(work["title"], m.get("title")):
+            work = works_by_nkey.get(m.get("norm_key"))
         m["owned_exact"] = bool(m.get("isbn13") and m["isbn13"] in held_isbns)
         m["owned_editions"] = held_by_work.get(str(work["id"]), []) if work else []
         state = read_by_work.get(str(work["id"])) if work else None
@@ -715,11 +752,12 @@ def api_list_books(status: str | None = None, q: str | None = None,
     if status is not None and status not in HOLDING_STATUSES:
         raise HTTPException(400, f"status must be one of {', '.join(HOLDING_STATUSES)}")
     if library_id:
-        library_ids = [_target_library(auth, library_id)]
-    else:
-        library_ids = _library_ids(auth)
-    items = [_flatten_book(h) for h in
-             get_store().list_library_books(auth.token, library_ids, status=status)]
+        _target_library(auth, library_id)
+    # every book I can see has a say in its series' genre, whatever is asked for
+    holdings = get_store().list_library_books(auth.token, _library_ids(auth))
+    genres = _series_genres(holdings)
+    items = [_flatten_book(h, genres) for h in holdings
+             if (not status or h["status"] == status) and (not library_id or h["library_id"] == library_id)]
     if q and q.strip():
         items = [item for item in items if _matches_query(item, q.strip())]
     _annotate_read_status(auth, items)
@@ -750,8 +788,11 @@ def api_get_book(book_id: str, auth: AuthContext = Depends(require_auth)):
     ownership = _ownership(auth, {}, edition=edition,
                            work=get_store().get_work(auth.token, edition.get("work_id")),
                            exclude_holding_id=book["id"])
-    return {"book": _flatten_book(book), "related": ownership["related"],
-            "read_state": ownership["read_state"]}
+    holdings = get_store().list_library_books(auth.token, _library_ids(auth))
+    names = {metadata.series_key(h["edition"]["series"]): h["edition"]["series"]
+             for h in holdings if h["edition"].get("series")}
+    return {"book": _flatten_book(book, _series_genres(holdings)), "related": ownership["related"],
+            "read_state": ownership["read_state"], "all_series": sorted(names.values())}
 
 
 @app.patch("/api/books/{book_id}")
@@ -768,19 +809,34 @@ def api_update_book(book_id: str, body: UpdateBookBody, auth: AuthContext = Depe
         fields["notes"] = body.notes
     if body.copies is not None:
         fields["copies"] = max(1, body.copies)
-    # format and genre live on the shared catalog edition, not the holding
+    # format, series and genre live on the shared catalog edition, not the holding
     edition = book.get("edition") or {}
+    holdings = store.list_library_books(auth.token, _library_ids(auth))
+    shown_genre = _flatten_book(book, _series_genres(holdings))["genre"]
     edition_fields = {}
     if body.format is not None and body.format != edition.get("format"):
         edition_fields["format"] = body.format or None
-    if body.genre is not None and body.genre != edition.get("genre"):
+    if body.series is not None:
+        series = body.series.strip()
+        position = body.series_position if series else None
+        if (series, position) != (edition.get("series") or "", edition.get("series_position")):
+            edition_fields.update(series=series, series_position=position)
+    if body.genre is not None and body.genre != shown_genre:
         edition_fields["genre"] = body.genre
     if edition_fields:
         edition = store.update_edition(auth.token, book["edition_id"], edition_fields)
+    # a genre picked for one book of a series is picked for all of it
+    if "genre" in edition_fields and (key := metadata.series_key(edition.get("series"))):
+        rest = {h["edition_id"] for h in holdings
+                if metadata.series_key((h.get("edition") or {}).get("series")) == key} - {edition["id"]}
+        store.update_editions(auth.token, rest, {"genre": body.genre})
     if not fields and not edition_fields:
         raise HTTPException(400, "nothing to update")
-    updated = store.update_library_book(auth.token, book_id, fields) if fields else book
-    return {"book": _flatten_book({**updated, "edition": edition})}
+    if fields:
+        store.update_library_book(auth.token, book_id, fields)
+    holdings = store.list_library_books(auth.token, _library_ids(auth))
+    updated = next(h for h in holdings if h["id"] == book_id)
+    return {"book": _flatten_book(updated, _series_genres(holdings))}
 
 
 @app.delete("/api/books/{book_id}")
@@ -815,17 +871,26 @@ def api_list_reads(status: str | None = None, auth: AuthContext = Depends(requir
             {"id": h["id"], "format": edition.get("format"), "status": h["status"],
              "library_id": h["library_id"]})
 
+    genres = _series_genres(holdings)
     items = []
     for s in states:
         work = s.get("work") or {}
         held = held_by_work.get(str(s["work_id"]), [])
         owned_physical = any(h["status"] == "library" for h in held)
         owned_digital = any(h["status"] == "digital" for h in held)
+        # any edition can say which series the story is part of
+        editions = work.get("editions") or []
+        told = next((e for e in editions if e.get("series")), editions[0] if editions else {})
+        key = metadata.series_key(told.get("series"))
         items.append({
             **(_read_state_public(s) or {}),
             "title": work.get("title"),
             "authors": work.get("authors"),
             "cover_url": work.get("cover_url"),
+            "genre": genres.get(key, told.get("genre")),
+            "series": told.get("series"),
+            "series_key": key,
+            "series_position": told.get("series_position"),
             "owned": owned_physical or owned_digital,
             # trophy-hunt distinction: read on a kindle or borrowed from the
             # library ≠ a copy on the shelf
@@ -885,41 +950,59 @@ def api_delete_read(work_id: str, auth: AuthContext = Depends(require_auth)):
 
 
 # --------------------------------------------------------------------------
-# genre enrichment
+# genre and series enrichment
 # --------------------------------------------------------------------------
 
-@app.post("/api/enrich/genres")
-def api_enrich_genres(body: EnrichGenresBody | None = None, auth: AuthContext = Depends(require_auth)):
-    """Backfill genres for catalog editions my libraries hold that predate
-    genre support (or whose sources had none). Works in small batches so
-    the frontend can poll until remaining hits 0. Editions no source knows
-    a genre for are marked with '' (tried, unknown) so they aren't retried
-    forever. The response lists affected *holdings* — that's the id the
-    shelves views key their books by."""
+# lookups running at once; the catalogs are free services
+ENRICH_LOOKUPS = 4
+
+
+@app.post("/api/enrich")
+def api_enrich(body: EnrichBody | None = None, auth: AuthContext = Depends(require_auth)):
+    """Look up the genre and the series of catalog editions my libraries hold
+    that nobody has looked up yet. Works in small batches so the frontend can
+    poll until remaining hits 0. What no source knows is stored as '' (tried,
+    unknown) so it isn't asked again; a lookup that fails is left for the next
+    visit. When a round learned something, updated carries every holding,
+    since one book can change its whole series."""
     limit = max(1, min(30, body.limit if body else 12))
     store = get_store()
     holdings = store.list_library_books(auth.token, _library_ids(auth))
-    # null genre = never tried; '' = tried and unknown (skip those).
     # physical shelves enrich first — they're what the shelf views show.
     rank = {"library": 0, "digital": 1, "wishlist": 2}
-    pending, holdings_by_edition = [], {}
+    editions: dict[str, dict] = {}
     for holding in sorted(holdings, key=lambda h: rank.get(h["status"], 3)):
-        edition = holding.get("edition") or {}
-        if not edition.get("id"):
-            continue
-        holdings_by_edition.setdefault(edition["id"], []).append(holding["id"])
-        if edition.get("genre") is None and len(holdings_by_edition[edition["id"]]) == 1:
-            pending.append(edition)
-    updated = []
-    for edition in pending[:limit]:
+        holding["edition"] = editions.setdefault(holding["edition_id"], holding["edition"])
+    pending = [e for e in editions.values() if e["genre"] is None or e["series"] is None]
+    # the same story in another binding has the same genre and place in its series
+    known = {(e["work_id"], e["title"]): e for e in editions.values() if e not in pending}
+
+    def look_up(edition: dict) -> dict:
+        if twin := known.get((edition["work_id"], edition["title"])):
+            return {k: twin[k] for k in ("genre", "series", "series_position")
+                    if edition["series" if k == "series_position" else k] is None}
         try:
-            genre = metadata.genre_for_edition(edition) or ""
-        except Exception:
-            genre = ""  # one flaky external lookup shouldn't kill the batch
-        store.update_edition(auth.token, edition["id"], {"genre": genre})
-        for holding_id in holdings_by_edition[edition["id"]]:
-            updated.append({"id": holding_id, "genre": genre})
-    return {"updated": updated, "remaining": max(0, len(pending) - min(limit, len(pending)))}
+            return metadata.look_up(edition)
+        except Exception as exc:  # noqa: BLE001 - one flaky lookup shouldn't kill the batch
+            log.warning("lookup failed for edition %s: %s", edition["id"], exc)
+            return {}
+
+    batch = pending[:limit]
+    with ThreadPoolExecutor(ENRICH_LOOKUPS) as pool:
+        learned = [(e, found) for e, found in zip(batch, pool.map(look_up, batch)) if found]
+    # one spelling per series: the one my books already use
+    names = {metadata.series_key(e["series"]): e["series"] for e in editions.values()}
+    for edition, found in learned:
+        if found.get("series"):
+            key = metadata.series_key(found["series"])
+            typo = difflib.get_close_matches(key, [n for n in names if n], 1, 0.92)
+            found["series"] = names.setdefault(typo[0] if typo else key, found["series"])
+        store.update_edition(auth.token, edition["id"], found)
+        edition.update(found)
+    genres = _series_genres(holdings)
+    updated = [{k: flat.get(k) for k in ("id", "genre", "series", "series_key", "series_position")}
+               for flat in (_flatten_book(h, genres) for h in holdings)] if learned else []
+    return {"updated": updated, "remaining": len(pending) - len(batch)}
 
 
 # --------------------------------------------------------------------------

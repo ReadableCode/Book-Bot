@@ -31,7 +31,7 @@ SCHEMA_FILES = ("02_schema.sql", "03_secure_users.sql", "04_user_libraries.sql",
 # ACCESS EXCLUSIVE locks (DROP/ADD CONSTRAINT, DROP/CREATE POLICY) and
 # reload PostgREST's schema cache, which disrupts live traffic. Schema
 # work must happen once per schema change, not once per process start.
-SCHEMA_VERSION = 7
+SCHEMA_VERSION = 8
 
 ROLE_SQL = """
 DO $$

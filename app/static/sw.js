@@ -7,9 +7,9 @@
    version on every deploy. Install reads the version off the page and
    precaches that version's files; caching a newer one drops the older. */
 
-const CACHE = "book-bot-v20";
+const CACHE = "book-bot-v21";
 const ASSETS = [
-  "style.css", "app.js", "install.js", "shelfphoto.js", "scanner.js", "shelf.js", "shelf3d.js",
+  "style.css", "app.js", "install.js", "shelfphoto.js", "scanner.js", "shelfdata.js", "shelf.js", "shelf3d.js",
   "alcove/view.js", "alcove/books.js", "alcove/covers.js", "alcove/held.js", "alcove/layout.js",
   "alcove/props.js", "alcove/room.js", "alcove/shaders.js", "alcove/stage.js",
   "vendor/zxing.min.js", "vendor/gsap.min.js", "vendor/Flip.min.js",

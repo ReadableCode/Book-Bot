@@ -6,16 +6,14 @@
    whole thing can fill the screen. The room itself lives in alcove/ and is fetched the first
    time the tab opens. Falls back to the DOM bookcase (ShelfDOM) when WebGL
    isn't available. Reuses app.js globals (api, token, authorsOf,
-   openShelfBook, openReadSheet, openDeskListSheet). */
+   openShelfBook, openReadSheet, openDeskListSheet) and shelfdata.js
+   (groupBooks, enrichBooks). */
 
 (() => {
   "use strict";
 
-  /* ---------- shared config (kept in step with the DOM fallback) ---------- */
+  /* ---------- config ---------- */
 
-  const FORMAT_ORDER = ["hardcover", "paperback", "mass market", "special edition", "ebook", "audiobook", "other", "unknown"];
-  const ENRICH_ROUNDS = 6;
-  const ENRICH_BATCH = 12;
   const HOURS = ["morning", "dusk", "candlelight"];
   const HOUR_KEY = "bookbot_shelves_light";
 
@@ -38,51 +36,12 @@
   const coarsePointer = () => window.matchMedia("(pointer: coarse)").matches;
   const viewVisible = () => !viewEl.classList.contains("hidden");
 
-  /* ---------- grouping (same rules as the DOM fallback) ---------- */
-
-  const firstAuthor = (b) => authorsOf(b).split(",")[0].trim();
-  const surnameOf = (b) => firstAuthor(b).split(/\s+/).at(-1).toLowerCase() || "~";
-  const byTitle = (a, b) => (a.title || "").toLowerCase().localeCompare((b.title || "").toLowerCase());
-  const byAuthorTitle = (a, b) => surnameOf(a).localeCompare(surnameOf(b)) || byTitle(a, b);
-  const byDateTitle = (a, b) =>
-    (a.published_date || "9999").localeCompare(b.published_date || "9999") || byTitle(a, b);
-  const fmtRank = (key) => {
-    const i = FORMAT_ORDER.indexOf(key);
-    return i === -1 ? FORMAT_ORDER.length : i;
-  };
-
-  const KEYS = {
-    genre: (b) => (b.genre || "").trim().toLowerCase() || "uncategorized",
-    format: (b) => b.format || "unknown",
-    read: (b) => (b._read === "read" ? "read" : "unread"),
-    author: (b) => firstAuthor(b) || "unknown author",
-  };
-
-  const GROUP_ORDER = {
-    genre: (a, b) => (a.key === "uncategorized") - (b.key === "uncategorized")
-      || b.items.length - a.items.length || a.key.localeCompare(b.key),
-    format: (a, b) => fmtRank(a.key) - fmtRank(b.key),
-    read: (a, b) => (a.key === "read" ? 0 : 1) - (b.key === "read" ? 0 : 1),
-    author: (a, b) => surnameOf(a.items[0]).localeCompare(surnameOf(b.items[0]))
-      || a.key.toLowerCase().localeCompare(b.key.toLowerCase()),
-  };
+  /* ---------- grouping ---------- */
 
   // what the brass plaque says
   function labelOf(key, mode) {
     if (mode === "author") return key.split(/\s+/).at(-1);
     return key.replace(/(^|[\s-])\p{L}/gu, (m) => m.toUpperCase());
-  }
-
-  function computeGroups(books, mode) {
-    const map = new Map();
-    for (const b of books) {
-      const key = KEYS[mode](b);
-      if (!map.has(key)) map.set(key, []);
-      map.get(key).push(b);
-    }
-    const groups = [...map].map(([key, items]) => ({ key, label: labelOf(key, mode), items }));
-    groups.forEach((g) => g.items.sort(mode === "author" ? byDateTitle : byAuthorTitle));
-    return groups.sort(GROUP_ORDER[mode]);
   }
 
   /* ---------- state ---------- */
@@ -92,8 +51,6 @@
   let mode = "genre";
   let loading = false;
   let pendingEnter = false;
-  let enriching = false;
-  let enrichDone = false;
   let wishSyncing = false;
   const tried = new Set();     // trophies sent to the wishlist since the page loaded
   let shown = false;           // books have been on the shelves at least once
@@ -261,7 +218,7 @@
   function regroup(move) {
     if (!books || !view) return;
     setFocus(null);
-    const groups = computeGroups(books, mode), n = books.length;
+    const groups = groupBooks(books, mode).map((g) => ({ ...g, label: labelOf(g.key, mode) })), n = books.length;
     setStops(view.shelve(books, groups, { run: mode === "author", move: move && shown }));
     shown = true;
     veilEl.textContent = n ? "" : "no books yet. scan a barcode and the shelves start to fill";
@@ -281,30 +238,7 @@
   /* ---------- data plumbing (same flow as the DOM fallback) ---------- */
 
   const sigOf = (list) => list
-    .map((b) => `${b.id}:${b.genre ?? ""}:${b.format ?? ""}:${b._read ?? ""}:${b.title ?? ""}:${b.cover_url ?? ""}`).sort().join("|");
-
-  async function enrichGenres() {
-    if (enriching || enrichDone || !books || !books.length) return;
-    enriching = true;
-    try {
-      for (let round = 0; round < ENRICH_ROUNDS; round++) {
-        const res = await api("/api/enrich/genres", {
-          method: "POST",
-          body: JSON.stringify({ limit: ENRICH_BATCH }),
-        });
-        const updated = res.updated || [];
-        if (updated.length) {
-          const genreById = new Map(updated.map((u) => [u.id, u.genre]));
-          for (const b of books) if (genreById.has(b.id)) b.genre = genreById.get(b.id);
-          if (mode === "genre" && viewVisible()) regroup(true);
-        }
-        if (!res.remaining) { enrichDone = true; break; }
-      }
-    } catch {
-      enrichDone = true;
-    }
-    enriching = false;
-  }
+    .map((b) => `${b.id}:${b.genre ?? ""}:${b.series_key ?? ""}:${b.series_position ?? ""}:${b.format ?? ""}:${b._read ?? ""}:${b.title ?? ""}:${b.cover_url ?? ""}`).sort().join("|");
 
   async function enter() {
     view?.setRunning(!document.hidden && viewVisible());
@@ -351,6 +285,9 @@
         title: r.title,
         authors: r.authors,
         cover_url: r.cover_url,
+        genre: r.genre,
+        series_key: r.series_key,
+        series_position: r.series_position,
         ghost: true,
         _read: "read",
         _readItem: r,
@@ -398,7 +335,7 @@
       }
     }
 
-    enrichGenres();
+    enrichBooks(() => books, () => { if (viewVisible()) regroup(true); });
   }
 
   function setMode(m) {

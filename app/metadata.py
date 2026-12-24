@@ -9,6 +9,7 @@ When Open Library has no work key we fall back to a normalized
 title+author key (norm_key) so editions still cluster together.
 """
 
+import functools
 import re
 
 import requests
@@ -33,24 +34,24 @@ GENRES = [
     "art", "travel", "humor", "true crime", "essays", "nonfiction", "fiction",
 ]
 
-# regex → genre, checked in order against lowercased raw category/subject
-# strings. Order matters: specific genres come before the generic words
-# they contain ("science fiction" before "science", "historical fiction"
-# before "history", "natural history" before "history", ...).
+# regex → genre. One tag is one vote, for the first of these it matches, so
+# specific genres come before the generic words they contain ("science
+# fiction" before "science", "historical fiction" before "history", ...).
 _GENRE_RULES = [
-    (r"science fiction|sci-fi|space opera|cyberpunk|dystopia", "science fiction"),
-    (r"historical fiction", "historical fiction"),
+    (r"science.fiction|science.fantasy|sci-?\s?fi\b|litrpg|space opera|cyberpunk|dystopia|alien invasion|extraterrestrial",
+     "science fiction"),
+    (r"historical fiction|^historical$", "historical fiction"),
     (r"true crime", "true crime"),
     (r"graphic novel|comic|manga", "comics"),
-    (r"young adult|\bya\b|teenage", "young adult"),
-    (r"juvenile|children", "children's"),
-    (r"fantasy|magic|dragon|wizard|fairy tale", "fantasy"),
+    (r"young.adult|\bya\b|teen(age)? fiction", "young adult"),
+    (r"juvenile (?!del|just|det)|children'?s\b|^children:", "children's"),
+    (r"romantasy|fantasy|magic(?!al realism)|dragon|wizard|fairy tale", "fantasy"),
     (r"horror|ghost stories|vampire|zombie|occult", "horror"),
-    (r"detective|mystery|crime fiction|whodunit|noir", "mystery"),
+    (r"detective|mystery|\bcrime\b|whodunit|noir", "mystery"),
     (r"thriller|suspense|espionage|spy stories", "thriller"),
-    (r"romance|love stories", "romance"),
-    (r"literary fiction|bildungsroman", "literary fiction"),
-    (r"classic", "classics"),
+    (r"romance|love stories|erotica", "romance"),
+    (r"\bliterary\b(?! collections)|bildungsroman|magical realism", "literary fiction"),
+    (r"\bclassics?\b", "classics"),
     (r"poetry|poems", "poetry"),
     (r"biograph|memoir", "biography"),
     (r"self-help|self help|self improvement|personal growth", "self-help"),
@@ -62,34 +63,63 @@ _GENRE_RULES = [
     (r"religio|spiritual|theology|bible", "religion"),
     (r"business|econom|entrepreneur|management|finance", "business"),
     (r"\barts?\b|painting|photograph|architecture", "art"),
-    (r"travel", "travel"),
+    (r"(?<!time )travel", "travel"),
     (r"history", "history"),
     (r"science|mathematics|physics|astronomy", "science"),
 ]
 
 _GENRE_PATTERNS = [(re.compile(pattern), genre) for pattern, genre in _GENRE_RULES]
 
+# says nothing a shelf could use: only kept when no catalog knows better
+VAGUE_GENRES = ("fiction", "nonfiction")
 
-def normalize_genre(raw_categories: list[str] | None) -> str | None:
-    """Collapse raw category/subject strings into one canonical genre.
+_FICTION = {"science fiction", "historical fiction", "comics", "young adult", "children's", "fantasy", "horror",
+            "mystery", "thriller", "romance", "literary fiction", "classics", "humor"}
+# bookkeeping some Open Library tags carry, not what a book is about
+_NOT_A_GENRE = re.compile(r"^(series|serie|award|universe|form|nyt:(?!young)|reading level)\b|award winner|in fiction$")
 
-    Handles both Google Books categories ("Fiction / Fantasy / Epic") and
-    Open Library subjects ("Detective and mystery stories", "Juvenile
-    fiction"). Falls back to plain fiction/nonfiction when nothing more
-    specific matches, else None (= we don't know yet).
-    """
-    if not raw_categories:
+
+def _tag_genre(tag: str) -> str | None:
+    """The genre one tag votes for. "Fiction / Romance / Fantasy" and
+    "Fiction, romance, fantasy" both name the genre first and its flavour
+    after, so the first part that means anything decides."""
+    tag = tag.lower().strip().removeprefix("genre:")
+    if _NOT_A_GENRE.search(tag):
         return None
-    lowered = [str(c).lower() for c in raw_categories if c]
-    for pattern, genre in _GENRE_PATTERNS:
-        if any(pattern.search(cat) for cat in lowered):
-            return genre
-    joined = " ".join(lowered)
-    if "nonfiction" in joined or "non-fiction" in joined:
-        return "nonfiction"
-    if "fiction" in joined:
-        return "fiction"
+    shelved = re.match(r"fiction\s*[/,]\s*(.+)", tag)
+    parts = re.split(r"\s*[/,]\s*", shelved[1]) if shelved else re.split(r"\s*/\s*", tag)
+    for part in parts:
+        if shelved and part.startswith("historical"):
+            return "historical fiction"
+        for pattern, genre in _GENRE_PATTERNS:
+            if pattern.search(part):
+                return genre
     return None
+
+
+def normalize_genre(tags: list[str] | None) -> str | None:
+    """Collapse the categories or subjects a catalog lists into one genre.
+
+    Each tag votes; in a tie a classic is a classic, else the genre that
+    comes first in the rules wins. Who a book is for beats what it is about
+    when a good share of the tags say so: a children's fantasy is a
+    children's book, a classic with one school edition is not. Libraries
+    call young adult books juvenile too, so young adult goes first. A novel's subjects ("History", "Art") don't
+    make it nonfiction. Falls back to plain fiction/nonfiction, else None
+    (= this catalog doesn't know)."""
+    tags = [str(t) for t in tags or [] if t]
+    votes = [g for t in tags if (g := _tag_genre(t))]
+    joined = " ".join(tags).lower()
+    nonfiction = bool(re.search(r"non-?\s?fiction", joined))
+    fiction = "fiction" in re.sub(r"non-?\s?fiction", "", joined)
+    if fiction:
+        votes = [g for g in votes if g in _FICTION] or votes
+    adults, children = votes.count("young adult"), votes.count("children's")
+    if max(adults, children) >= 2 and adults + children >= len(votes) / 4:
+        return "young adult" if adults >= 2 else "children's"
+    if votes:
+        return max((genre for _, genre in _GENRE_RULES), key=lambda g: (votes.count(g), g == "classics"))
+    return "nonfiction" if nonfiction else "fiction" if fiction else None
 
 
 # --------------------------------------------------------------------------
@@ -173,9 +203,37 @@ def normalize_code(raw: str) -> dict:
 _ARTICLES = {"the", "a", "an"}
 
 
+# "Dune: A Novel" is the story "Dune"
+_PLAIN_SUBTITLE = re.compile(
+    r"((an?\s+)(?!graphic\b)([\w'&-]+\s+){0,4}|the\s+)?(novel|novella|memoir|story|stories|poems|thriller|romance|mystery)", re.I)
+
+
+def story_title(title: str | None) -> str:
+    """The title without its series in brackets, "(Saga Book 2)", and without
+    a subtitle that only says what kind of book it is.
+
+    Anything else after a colon is part of the name: "Saga: First Light" and
+    "Saga: Last Light" are two books."""
+    title = re.sub(r"\s*\([^()]*(#|\bbook )\s*\d+\)$", "", (title or "").strip(), flags=re.I)
+    head, colon, tail = title.rpartition(":")
+    tail = re.sub(r"\([^()]*\)", " ", tail).strip()
+    if colon and (len(tail) < 3 or _PLAIN_SUBTITLE.fullmatch(tail)):
+        return head.strip()
+    return title
+
+
+def other_volume(title: str | None, other: str | None) -> bool:
+    """Whether two titles are different volumes named after their series.
+    Open Library now and then files such volumes as one work."""
+    (series, _, volume), (other_series, _, other_one) = (story_title(t).rpartition(":") for t in (title, other))
+    if not series or _title_words(series) != _title_words(other_series):
+        return False
+    volume, other_one = _title_words(volume), _title_words(other_one)
+    return not (volume.startswith(other_one) or other_one.startswith(volume))
+
+
 def norm_key(title: str, authors: list[str] | None) -> str:
-    t = (title or "").lower().split(":")[0]
-    t = re.sub(r"[^a-z0-9 ]", " ", t)
+    t = re.sub(r"[^a-z0-9 ]", " ", story_title(title).lower())
     words = [w for w in t.split() if w not in _ARTICLES]
     a = (authors[0] if authors else "").lower()
     a = re.sub(r"[^a-z0-9 ]", " ", a)
@@ -202,6 +260,9 @@ def _google_volume_to_meta(item: dict) -> dict:
     elif isbn13:
         cover = f"https://covers.openlibrary.org/b/isbn/{isbn13}-M.jpg"
     authors = info.get("authors") or []
+    # search results cut categories down to their first word, mostly "Fiction";
+    # that is left for find_genre, which asks better sources
+    genre = normalize_genre(info.get("categories"))
     return {
         "isbn13": isbn13,
         "isbn10": isbn10,
@@ -218,7 +279,7 @@ def _google_volume_to_meta(item: dict) -> dict:
         "ol_edition_key": None,
         "ol_work_key": None,
         "format": None,
-        "genre": normalize_genre(info.get("categories")),
+        "genre": None if genre in VAGUE_GENRES else genre,
         "norm_key": norm_key(info.get("title") or "", authors),
     }
 
@@ -257,20 +318,6 @@ def _google_get(params: dict) -> list[dict]:
         resp.raise_for_status()
         return resp.json().get("items") or []
     except requests.RequestException:
-        return []
-
-
-def _google_volume_by_id(vol_id: str) -> list[str]:
-    """Categories for one known Google Books volume (the by-id record is
-    often richer than what the search endpoint returned)."""
-    params = {}
-    if config.GOOGLE_BOOKS_API_KEY:
-        params["key"] = config.GOOGLE_BOOKS_API_KEY
-    try:
-        resp = requests.get(f"{GOOGLE_VOLUMES_URL}/{vol_id}", params=params, timeout=config.HTTP_TIMEOUT)
-        resp.raise_for_status()
-        return (resp.json().get("volumeInfo") or {}).get("categories") or []
-    except (requests.RequestException, ValueError):
         return []
 
 
@@ -392,7 +439,8 @@ def lookup_isbn(isbn13: str) -> dict | None:
         if not meta.get("description") and details.get("description"):
             meta["description"] = details["description"]
         if not meta.get("genre"):
-            meta["genre"] = normalize_genre(details.get("subjects"))
+            genre = normalize_genre(details.get("subjects"))
+            meta["genre"] = None if genre in VAGUE_GENRES else genre
     return meta
 
 
@@ -451,26 +499,199 @@ def lookup_upc(upc: str) -> dict | None:
     return None
 
 
-def genre_for_edition(edition: dict) -> str | None:
-    """Best-effort genre for an already-stored edition (genre backfill).
+def _ask(url: str, params: dict | None = None, headers: dict | None = None) -> dict:
+    """A catalog's JSON answer. Raises requests.RequestException when there is
+    none, so a caller can tell "doesn't know" from "ask again later"."""
+    resp = requests.get(url, params=params, headers=headers, timeout=config.HTTP_TIMEOUT)
+    resp.raise_for_status()
+    return resp.json()
 
-    Tries Google Books categories first — by stored volume id, then by
-    ISBN search — and falls back to the Open Library work's subjects."""
-    if edition.get("google_volume_id"):
-        genre = normalize_genre(_google_volume_by_id(edition["google_volume_id"]))
-        if genre:
-            return genre
-    isbn13 = edition.get("isbn13")
-    if not isbn13:
+
+def catalog_records(title: str, authors: str | None) -> list[dict]:
+    """Open Library's records for a book, the likeliest first: the exact
+    title, then the best known match, since the same book under another title
+    often holds what a stray copy lacks."""
+    plain = " ".join(re.sub(r'["\\]', " ", re.sub(r"\([^()]*\)", " ", title or "")).split())
+    surname = ((authors or "").split(",")[0].split() or [""])[-1]
+    for name in dict.fromkeys((story_title(plain), plain.split(":")[0].strip())):
+        docs = _ask(OPENLIBRARY_SEARCH_URL, {
+            "q": f'title:"{name}"' + (f" author:{surname}" if surname else ""), "limit": 5,
+            "fields": "key,title,series_name,series_position,subject"}).get("docs") or []
+        if docs:
+            exact = [d for d in docs if _title_words(d.get("title") or "") == _title_words(name)]
+            return exact + [d for d in docs[:1] if d not in exact]
+    return []
+
+
+def _google_known() -> bool:
+    """Whether Google Books will answer: anonymous callers get no quota."""
+    return bool(config.GOOGLE_SERVICE_ACCOUNT_INFO or config.GOOGLE_BOOKS_API_KEY)
+
+
+def _google_key() -> dict:
+    return {"key": config.GOOGLE_BOOKS_API_KEY} if config.GOOGLE_BOOKS_API_KEY else {}
+
+
+def google_printings(edition: dict) -> list[dict]:
+    """Google Books' volumes of a book, every printing and translation whose
+    title names it, the English ones first."""
+    if not _google_known():
+        return []
+    title, author = story_title(edition["title"]), (edition.get("authors") or "").split(",")[0]
+    items = _ask(GOOGLE_VOLUMES_URL, {
+        "q": f'intitle:"{title}"' + (f' inauthor:"{author}"' if author else ""), "maxResults": 20, **_google_key(),
+    }, _google_auth_headers()).get("items") or []
+    same = [i for i in items if _title_words(title) in map(_title_words, _title_parts(i["volumeInfo"].get("title")))]
+    return sorted(same, key=lambda i: i["volumeInfo"].get("language") != "en")
+
+
+def look_up(edition: dict) -> dict:
+    """The genre and series a stored edition is still missing, "" for what no
+    catalog knows. Raises requests.RequestException when a catalog that was
+    needed gave no answer."""
+    records = catalog_records(edition["title"], edition["authors"])
+    printings = functools.cache(lambda: google_printings(edition))    # asked at most once, and only if needed
+    found: dict = {}
+    if edition["series"] is None:
+        found["series"], found["series_position"] = find_series(edition, records, printings)
+    if edition["genre"] is None:
+        found["genre"] = find_genre(edition, records, printings)
+    return found
+
+
+def find_genre(edition: dict, records: list[dict], printings) -> str:
+    """The genre of a stored edition, "" when no catalog knows one.
+
+    Open Library's readers tag nearly every book. Where they haven't, Google
+    Books' full record has the publisher's own categories; the short ones in
+    its search results mostly just say "Fiction"."""
+    guesses = [normalize_genre(r.get("subject")) for r in records]
+    best = next((g for g in guesses if g and g not in VAGUE_GENRES), None)
+    if best:
+        return best
+    volumes = [i["id"] for i in printings()]
+    if edition.get("google_volume_id") and _google_known():
+        volumes.insert(0, edition["google_volume_id"])
+    for volume in list(dict.fromkeys(volumes))[:3]:
+        info = _ask(f"{GOOGLE_VOLUMES_URL}/{volume}", _google_key(), _google_auth_headers()).get("volumeInfo") or {}
+        guesses.append(normalize_genre(info.get("categories")))
+        if guesses[-1] and guesses[-1] not in VAGUE_GENRES:
+            return guesses[-1]
+    return next((g for g in guesses if g), "")
+
+
+_COUNT = {word: n for n, words in enumerate((
+    "one first", "two second", "three third", "four fourth", "five fifth", "six sixth", "seven seventh",
+    "eight eighth", "nine ninth", "ten tenth"), 1) for word in words.split()}
+# "Fae Tales Book 2", "Fae Tales #2", "Fae Tales, 2"
+_NUMBERED_SERIES = re.compile(r"^(.+?)[\s,;:(-]*(?:#|\bbook |,)\s*([12]?\d(?:\.\d+)?|" + "|".join(_COUNT) + r")\)?$", re.I)
+_NAMED_SERIES = re.compile(r"^(.+) (series|trilogy|quartet|quintet|saga|duology)$", re.I)
+# the part of a title that is only a number: "(3)", "T2" and "Tome 2" in France, "Tom 2" in Poland
+_JUST_A_NUMBER = re.compile(r"(?:(?:book|vol|volume|tome?|band) ?|t|#)(\d{1,2})\b|(\d{1,2})$", re.I)
+# "the third novel in the Fae Tales series": the name is the capitalised words
+_BLURB_SERIES = re.compile(
+    r"\b(?:(\w+) )?(?:book|novel|installment|volume) (?:in|of) [^.!?]{0,60}?"
+    r"((?:[A-Z][\w'\u2019&-]*)(?: (?:[A-Z][\w'\u2019&-]*|of|the|and|x|in|&))*) (?:series|trilogy|quartet|saga|duology)\b")
+# a publisher's numbered list is not a story told over several books, and a
+# reading order mixes several series
+_NOT_A_SERIES = re.compile(r"\b(classics?|library|editions?|press|books|penguin|puffin|signet|scholastic|vintage|"
+                           r"collection|readers?|literature|paperbacks?|large print|graphic|reading order|bestselling)\b", re.I)
+
+
+def _numbered_series(text: str) -> tuple[str, float] | None:
+    match = _NUMBERED_SERIES.match(" ".join((text or "").split()))
+    if not match or _NOT_A_SERIES.search(match[1]):
         return None
-    for item in _google_get({"q": f"isbn:{isbn13}", "maxResults": 3}):
-        genre = normalize_genre((item.get("volumeInfo") or {}).get("categories"))
-        if genre:
-            return genre
-    ol = fetch_openlibrary(isbn13)
-    if ol.get("ol_work_key"):
-        return normalize_genre(fetch_ol_work_details(ol["ol_work_key"]).get("subjects"))
-    return None
+    return match[1].strip(" ("), float(_COUNT.get(match[2].lower()) or match[2])
+
+
+def series_key(name: str | None) -> str:
+    """One key for "The Fae Tales", "Fae Tales" and "the fae tales series"."""
+    words = re.sub(r"[^\w ]", " ", (name or "").lower()).split()
+    if words[:1] == ["the"]:
+        words = words[1:]
+    while len(words) > 1 and words[-1] in ("series", "trilogy", "quartet", "quintet", "saga", "duology"):
+        words = words[:-1]
+    return " ".join(words)
+
+
+def _title_parts(title: str | None) -> list[str]:
+    return [p.strip() for p in re.split(r"\s+[-\u2013|]\s+|[:.()]+|,\s", title or "") if p.strip()]
+
+
+def _series_in_title(text: str | None, title: str) -> list[tuple[str, float | None]]:
+    """The series a printing's title names besides the book itself, as in
+    "Lone Book (Fae Tales #2)" or "Fae Tales - T2 - Lone Book"."""
+    parts = _title_parts(text)
+    others = [p for p in parts if _title_words(p) != _title_words(title)]
+    if (text or "").lower().startswith(title.lower() + " "):    # "Lone Book Fae Tales #2"
+        others.insert(0, text[len(title):].strip())
+    if numbered := [n for p in others if (n := _numbered_series(p))]:
+        return numbered
+    at, number = next(((i, m) for i, p in enumerate(parts) if i and (m := _JUST_A_NUMBER.match(p))), (0, None))
+    names = [p for p in others if _NAMED_SERIES.match(p)]
+    if not names and number and number[1] and parts[at - 1] in others:
+        names = [parts[at - 1]]
+    return [(p, float(number[1] or number[2]) if number else None) for p in names if not _NOT_A_SERIES.search(p)]
+
+
+def _series_in_blurb(text: str | None) -> list[tuple[str, float | None]]:
+    return [(m[2].removeprefix("The "), _COUNT.get((m[1] or "").lower()))
+            for m in _BLURB_SERIES.finditer(re.sub(r"<[^>]+>", " ", text or "")) if not _NOT_A_SERIES.search(m[2])]
+
+
+def find_series(edition: dict, records: list[dict], printings) -> tuple[str, float | None]:
+    """(series, number in it) for a book, ("", None) when it stands alone.
+
+    The title itself may say ("... (Fae Tales Book 2)"), then
+    the catalog's records, what other printings have on the cover, and the
+    publisher's blurb. The first source to name a series decides which one it
+    is; the rest are only asked for the number."""
+    title = edition["title"] or ""
+
+    def of_the_title():
+        return [n for p in re.findall(r"\(([^()]+)\)", title) if (n := _numbered_series(p))]
+
+    def of_the_records():
+        for record in records:
+            if record.get("series_name"):
+                name = record["series_name"][0].split(";")[0].strip()
+                number = re.match(r"\d+(\.\d+)?", str((record.get("series_position") or [""])[0]))
+                return [_numbered_series(name) or (name, float(number[0]) if number else None)]
+        return []
+
+    def of_the_editions():
+        if not records:
+            return []
+        entries = _ask(f"{OPENLIBRARY_BASE}{records[0]['key']}/editions.json", {"limit": 100}).get("entries") or []
+        listed = [part.strip() for e in entries for text in e.get("series") or [] for part in str(text).split(";")]
+        # a bare name could be anything, unless most printings carry it
+        often = [t for t in listed if listed.count(t) >= max(3, len(listed) / 2)]
+        # translated titles have a name of their own for the series
+        entries = [e for e in entries if {"key": "/languages/eng"} in (e.get("languages") or [{"key": "/languages/eng"}])]
+        texts = listed + [e.get("subtitle") or "" for e in entries]
+        return ([n for text in texts if (n := _numbered_series(text))]
+                + [n for e in entries for t in (e.get("title"), e.get("full_title")) for n in _series_in_title(t, title)]
+                + [(t, None) for t in texts if (t in often or _NAMED_SERIES.match(t)) and not _NOT_A_SERIES.search(t)])
+
+    def of_the_printings():
+        infos = [i["volumeInfo"] for i in printings()]
+        return ([n for i in infos if (n := _numbered_series(i.get("subtitle") or ""))]
+                # a translation can call the series something else, its number holds
+                + [n for i in infos for n in _series_in_title(i.get("title"), title)
+                   if i.get("language") == "en" or n[1] is not None]
+                + [n for text in [edition.get("description"), *(i.get("description") for i in infos)] for n in _series_in_blurb(text)])
+
+    series = ""
+    for source in (of_the_title, of_the_records, of_the_editions, of_the_printings):
+        named = source()
+        if named and not series:
+            keys = [series_key(name) for name, _ in named]
+            series = named[keys.index(max(keys, key=keys.count))][0]
+        for name, number in named:
+            if number is not None and series_key(name) == series_key(series):
+                return series, number
+    return series, None
 
 
 def search_openlibrary(query: str, limit: int = 12) -> list[dict]:
@@ -530,7 +751,7 @@ def search_external(query: str, limit: int = 12) -> list[dict]:
 
 
 def _title_words(title: str) -> str:
-    t = (title or "").lower().split(":")[0]
+    t = story_title(title).lower()
     return " ".join(w for w in re.sub(r"[^a-z0-9 ]", " ", t).split() if w not in _ARTICLES)
 
 

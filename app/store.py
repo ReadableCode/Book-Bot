@@ -43,7 +43,7 @@ EDITION_FIELDS = [
     "id", "work_id", "isbn13", "isbn10", "title", "subtitle", "authors",
     "publisher", "published_date", "description", "format", "cover_url",
     "google_volume_id", "ol_edition_key", "page_count", "language", "genre",
-    "added_at",
+    "series", "series_position", "added_at",
 ]
 
 WORK_FIELDS = ["id", "ol_work_key", "norm_key", "title", "authors", "cover_url", "created_at"]
@@ -205,6 +205,10 @@ class PostgrestStore:
         rows = self._request("PATCH", "editions", token, {"id": f"eq.{edition_id}"}, body=fields)
         return rows[0] if rows else None
 
+    def update_editions(self, token, edition_ids, fields):
+        for chunk in self._chunks(edition_ids):
+            self._request("PATCH", "editions", token, {"id": self._in(chunk)}, body=fields, minimal=True)
+
     # -- libraries + members ------------------------------------------------
 
     def libraries_for_user(self, token, user_id):
@@ -260,17 +264,14 @@ class PostgrestStore:
 
     # -- library books (holdings) -------------------------------------------
 
-    def list_library_books(self, token, library_ids, status=None):
+    def list_library_books(self, token, library_ids):
         if not library_ids:
             return []
-        params = {
+        return self._request("GET", "library_books", token, {
             "library_id": self._in(library_ids),
             "select": "*,edition:editions(*)",
             "order": "added_at.desc",
-        }
-        if status:
-            params["status"] = f"eq.{status}"
-        return self._request("GET", "library_books", token, params)
+        })
 
     def get_library_book(self, token, book_id):
         rows = self._request("GET", "library_books", token, {
@@ -310,7 +311,7 @@ class PostgrestStore:
     def read_states_for_user(self, token, user_id):
         return self._request("GET", "read_states", token, {
             "user_id": f"eq.{user_id}",
-            "select": "*,work:works(*)",
+            "select": "*,work:works(*,editions(genre,series,series_position))",
             "order": "updated_at.desc",
         })
 

@@ -970,7 +970,7 @@ async function openEditionSheet(bookId) {
     <div class="sheet-actions">
       ${statusSwitcher(book.status)}
       <label class="field"><span>edition format</span>${formatSelect("edit-format", book.format)}</label>
-      <label class="field"><span>category (the shelves group by this)</span>
+      <label class="field"><span>${book.series ? "category (for the whole series)" : "category (the shelves group by this)"}</span>
         <input id="edit-genre" list="genre-suggestions" autocapitalize="none"
           placeholder="e.g. fantasy, mystery — blank = uncategorized" value="${esc(book.genre || "")}">
         <datalist id="genre-suggestions">
@@ -979,6 +979,13 @@ async function openEditionSheet(bookId) {
              "young adult", "children's", "graphic novel", "nonfiction", "biography",
              "memoir", "history", "science", "self-help"].map((g) => `<option value="${g}">`).join("")}
         </datalist></label>
+      <label class="field"><span>series, and this book's number in it</span>
+        <div class="series-row">
+          <input id="edit-series" list="series-suggestions" placeholder="blank = not in a series" value="${esc(book.series || "")}">
+          <input id="edit-series-position" type="number" min="0" step="any" inputmode="decimal" aria-label="number in the series"
+            placeholder="#" value="${book.series_position ?? ""}">
+        </div>
+        <datalist id="series-suggestions">${data.all_series.map((s) => `<option value="${esc(s)}">`).join("")}</datalist></label>
       <label class="field"><span>copies of this exact edition</span>
         <div class="copies-row">
           <button class="btn secondary" id="copies-minus">−</button>
@@ -1014,6 +1021,8 @@ async function openEditionSheet(bookId) {
     await patchBook(book.id, {
       format: $("#edit-format").value || null,
       genre: $("#edit-genre").value.trim().toLowerCase(),
+      series: $("#edit-series").value.trim(),
+      series_position: $("#edit-series-position").value === "" ? null : Number($("#edit-series-position").value),
       notes: $("#edit-notes").value,
       copies,
     }, "saved ✓");
