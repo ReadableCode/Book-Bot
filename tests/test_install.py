@@ -1,5 +1,6 @@
 """What a phone needs before it will offer the home-screen install."""
 
+import re
 import struct
 
 
@@ -22,6 +23,6 @@ def test_the_page_carries_the_install_banner(client):
     page = client.get("/").text
     assert '<div id="install-banner" class="install-banner hidden">' in page
     assert "Add to Home Screen" in page  # iPhone: no install api, only the steps
-    assert '<script src="install.js" defer>' in page
+    assert re.search(r'<script src="v/[0-9a-f]+/install.js" defer>', page)
     assert "beforeinstallprompt" in client.get("/install.js").text  # Android: a button
-    assert '"/install.js"' in client.get("/sw.js").text
+    assert '"install.js"' in client.get("/sw.js").text

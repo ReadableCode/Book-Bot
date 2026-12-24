@@ -1,25 +1,48 @@
 /* Minimal service worker: network-first with cache fallback for static
    assets, so the app shell opens even with flaky store wifi. API calls are
    never cached. Book covers (open library / google books) get their own
-   cache-first store so the shelves view stays instant and works offline. */
+   cache-first store so the shelves view stays instant and works offline.
 
-const CACHE = "book-bot-v19";
-const STATIC = [
-  "/", "/style.css", "/app.js", "/install.js", "/shelfphoto.js", "/scanner.js", "/shelf.js", "/shelf3d.js",
-  "/alcove/view.js", "/alcove/books.js", "/alcove/covers.js", "/alcove/held.js", "/alcove/layout.js",
-  "/alcove/props.js", "/alcove/room.js", "/alcove/shaders.js", "/alcove/stage.js",
-  "/vendor/zxing.min.js", "/vendor/gsap.min.js", "/vendor/Flip.min.js",
-  "/vendor/three.module.min.js", "/vendor/three.core.min.js",
-  "/manifest.webmanifest",
+   Scripts and styles live under /v/<version>/ (app/assets.py), a new
+   version on every deploy. Install reads the version off the page and
+   precaches that version's files; caching a newer one drops the older. */
+
+const CACHE = "book-bot-v20";
+const ASSETS = [
+  "style.css", "app.js", "install.js", "shelfphoto.js", "scanner.js", "shelf.js", "shelf3d.js",
+  "alcove/view.js", "alcove/books.js", "alcove/covers.js", "alcove/held.js", "alcove/layout.js",
+  "alcove/props.js", "alcove/room.js", "alcove/shaders.js", "alcove/stage.js",
+  "vendor/zxing.min.js", "vendor/gsap.min.js", "vendor/Flip.min.js",
+  "vendor/three.module.min.js", "vendor/three.core.min.js",
 ];
+const VERSIONED = /^\/v\/([^/]+)\//;
 
 const COVER_CACHE = "book-bot-covers-v1";
 const COVER_HOSTS = ["covers.openlibrary.org", "books.google.com", "books.googleusercontent.com"];
 const COVER_MAX = 400;
 
 self.addEventListener("install", (e) => {
-  e.waitUntil(caches.open(CACHE).then((c) => c.addAll(STATIC)).then(() => self.skipWaiting()));
+  e.waitUntil(precache().then(() => self.skipWaiting()));
 });
+
+async function precache() {
+  const cache = await caches.open(CACHE);
+  const page = await fetch("/", { cache: "no-cache" });
+  const match = (await page.clone().text()).match(/"v\/([^/"]+)\//);
+  await cache.put("/", page);
+  const files = ["/manifest.webmanifest"];
+  if (match) files.push(...ASSETS.map((a) => `/v/${match[1]}/${a}`));
+  await cache.addAll(files);
+}
+
+// keep one version of the versioned files: the one just fetched
+async function dropOtherVersions(cache, version) {
+  const keys = await cache.keys();
+  await Promise.all(keys.map((req) => {
+    const m = new URL(req.url).pathname.match(VERSIONED);
+    return m && m[1] !== version ? cache.delete(req) : null;
+  }));
+}
 
 self.addEventListener("activate", (e) => {
   const keep = [CACHE, COVER_CACHE];
@@ -44,8 +67,13 @@ self.addEventListener("fetch", (e) => {
   e.respondWith(
     fetch(e.request)
       .then((resp) => {
+        if (!resp.ok) return resp;
         const copy = resp.clone();
-        caches.open(CACHE).then((c) => c.put(e.request, copy));
+        const version = url.pathname.match(VERSIONED);
+        caches.open(CACHE).then(async (c) => {
+          await c.put(e.request, copy);
+          if (version) await dropOtherVersions(c, version[1]);
+        });
         return resp;
       })
       .catch(() => caches.match(e.request))

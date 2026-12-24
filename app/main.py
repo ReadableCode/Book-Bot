@@ -17,12 +17,12 @@ import os
 from contextlib import asynccontextmanager
 
 from fastapi import Depends, FastAPI, HTTPException, Request
-from fastapi.responses import Response, StreamingResponse
+from fastapi.responses import HTMLResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from postgrest_auth import LoginRateLimiter
 from pydantic import BaseModel
 
-from . import accounts, bootstrap, config, covers, metadata, security, shelf
+from . import accounts, assets, bootstrap, config, covers, metadata, security, shelf
 from .auth import AuthContext, decode_token, login, require_auth
 from .security import client_ip
 from .store import HOLDING_STATUSES, READ_STATUSES, StoreError, get_store, new_id, now_iso
@@ -69,13 +69,15 @@ async def security_headers(request, call_next):
 
 @app.middleware("http")
 async def no_stale_assets(request, call_next):
-    """Static responses must always revalidate. StaticFiles sends no
+    """Unversioned static responses revalidate. StaticFiles sends no
     Cache-Control, and Cloudflare edge-caches extension-matched assets
-    (.js/.css/...) for hours when the origin is silent — so deploys served
-    fresh HTML with stale scripts, and the edge handed auth-gated assets to
-    anonymous requests. no-cache keeps ETag/304 revalidation cheap."""
+    (.js/.css/...) for hours when the origin is silent. no-cache keeps the
+    edge revalidating, but it does not reach the browser: the zone's
+    Browser Cache TTL rewrites it to max-age=14400 on .js/.css. Scripts and
+    styles therefore load from versioned /v/ URLs (app/assets.py), which
+    set their own Cache-Control."""
     response = await call_next(request)
-    if not request.url.path.startswith("/api/"):
+    if not request.url.path.startswith(("/api/", f"/{assets.PREFIX}/")):
         response.headers["Cache-Control"] = "no-cache"
     return response
 
@@ -944,4 +946,15 @@ def api_formats():
 
 
 static_dir = os.path.join(os.path.dirname(__file__), "static")
+ASSET_VERSION = assets.build_version(static_dir)
+INDEX_HTML = assets.render_index(static_dir, ASSET_VERSION)
+
+
+@app.get("/", include_in_schema=False)
+@app.get("/index.html", include_in_schema=False)
+def index_page():
+    return HTMLResponse(INDEX_HTML)
+
+
+app.mount(f"/{assets.PREFIX}", assets.VersionedStatic(static_dir, ASSET_VERSION), name="assets")
 app.mount("/", StaticFiles(directory=static_dir, html=True), name="static")
