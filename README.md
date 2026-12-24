@@ -143,7 +143,9 @@ row matched by 6.
 - **frontend**: vanilla JS PWA in the terminal-navy style
   (style-terminal-navy tokens). Barcode scanning via the native
   BarcodeDetector API where available, vendored ZXing elsewhere
-  (iPhone Safari). Installable to the home screen.
+  (iPhone Safari). Installable to the home screen: on a phone a banner
+  offers it, as an install button on Android and as the share-sheet steps on
+  iPhone, until it is dismissed or installed.
 - **shelves**: the shelves tab renders a real-time 3D alcove
   (`app/static/alcove`, vendored Three.js). Every book on the shelves is one
   in the library, and books fly to new places when regrouped by genre, type,

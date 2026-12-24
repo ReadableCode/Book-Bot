@@ -8,6 +8,7 @@
   <link rel="manifest" href="manifest.webmanifest">
   <link rel="icon" href="icons/icon-512.png" type="image/png">
   <link rel="apple-touch-icon" href="icons/icon-180.png">
+  <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <meta name="apple-mobile-web-app-title" content="book-bot">
@@ -180,11 +181,27 @@
   <div id="sheet-backdrop" class="sheet-backdrop hidden"></div>
   <div id="sheet" class="sheet hidden"></div>
 
+  <!-- add to home screen, phones only (install.js) -->
+  <div id="install-banner" class="install-banner hidden">
+    <div class="install-text">
+      <div class="install-title"><span class="prompt">❯</span> add book-bot to your home screen</div>
+      <div id="install-ios-help" class="install-help hidden">tap
+        <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"
+             stroke-linecap="round" stroke-linejoin="round" role="img" aria-label="share">
+          <path d="M12 3v12"/><path d="M8 6.5 12 3l4 3.5"/><path d="M6 11H4v10h16V11h-2"/>
+        </svg>
+        share (it may be under ⋯), then “Add to Home Screen”</div>
+    </div>
+    <button type="button" id="install-btn" class="btn primary hidden">install</button>
+    <button type="button" id="install-close" class="install-close" aria-label="dismiss">✕</button>
+  </div>
+
   <div id="toast" class="toast hidden"></div>
 
   <script src="vendor/zxing.min.js" defer></script>
   <script src="scanner.js" defer></script>
   <script src="app.js" defer></script>
+  <script src="install.js" defer></script>
   <script src="shelfphoto.js" defer></script>
   <script src="vendor/gsap.min.js" defer></script>
   <script src="vendor/Flip.min.js" defer></script>

@@ -517,6 +517,38 @@ button.bulk-row { cursor: pointer; }
 .toast.ok { color: var(--green-bright); }
 .toast.err { color: var(--dot-red); }
 
+/* ---------- add to home screen ---------- */
+
+.install-banner {
+  position: fixed; left: 50%; bottom: calc(.8rem + env(safe-area-inset-bottom));
+  transform: translateX(-50%);
+  z-index: 9; /* under the bars and every sheet */
+  display: flex; align-items: center; gap: .7rem;
+  width: calc(100% - 1.6rem); max-width: 608px;
+  padding: .6rem .5rem .6rem .8rem;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+}
+#app:not(.hidden) ~ .install-banner { bottom: calc(4.4rem + env(safe-area-inset-bottom)); }
+/* the shelves view fills the screen, with its own controls along the bottom */
+#app.lib-wide:not(.hidden) ~ .install-banner { display: none; }
+/* whatever the banner covers can still be scrolled clear of it */
+body:has(.install-banner:not(.hidden)) #login-screen { padding-bottom: 6rem; }
+body:has(.install-banner:not(.hidden)) #app:not(.lib-wide) main#views {
+  padding-bottom: calc(10rem + env(safe-area-inset-bottom));
+}
+.install-text { flex: 1; min-width: 0; }
+.install-title { font-size: .85rem; font-weight: 600; }
+.install-help { color: var(--ink-2); font-size: .78rem; line-height: 1.5; margin-top: .15rem; }
+.install-help svg { vertical-align: -2px; }
+.install-banner .btn { flex: none; }
+.install-close {
+  flex: none; align-self: stretch;
+  background: none; border: none; color: var(--muted);
+  font-size: .95rem; padding: 0 .7rem; cursor: pointer;
+}
+
 @media (min-width: 641px) {
   .bottombar { border-left: 1px solid var(--border); border-right: 1px solid var(--border); }
 }
